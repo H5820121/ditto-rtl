@@ -1,0 +1,89 @@
+# Builds Ditto with Hebrew right-to-left support on a free GitHub Windows
+# runner, and publishes the result as a ZIP on this repository's Releases page.
+name: Build Ditto RTL
+
+on:
+  workflow_dispatch:          # the "Run workflow" button
+  push:
+    branches: [main]
+
+permissions:
+  contents: write             # needed to create the release
+
+env:
+  # The exact upstream commit the patch was made against.
+  DITTO_COMMIT: a80fd3536bc407cac8cce43b5682022282ace983
+
+jobs:
+  build:
+    runs-on: windows-latest   # Visual Studio 2026 with MFC is preinstalled
+    steps:
+      - name: Keep LF line endings (the patch is LF)
+        run: git config --global core.autocrlf false
+
+      - name: Get the patch from this repository
+        uses: actions/checkout@v6
+
+      - name: Download the Ditto source and apply the patch
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          git init -q src
+          git -C src fetch -q --depth 1 https://github.com/sabrogden/Ditto.git $env:DITTO_COMMIT
+          git -C src checkout -q FETCH_HEAD
+          git -C src apply --whitespace=nowarn (Join-Path $PWD 'ditto-rtl.patch')
+
+      - name: Restore NuGet packages (zlib, libpng)
+        working-directory: src
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          nuget restore CP_Main_10.sln
+
+      - name: Build (x64 Release, optimised)
+        working-directory: src
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $msbuild = & $vswhere -latest -products * -find 'MSBuild\**\Bin\MSBuild.exe' | Select-Object -First 1
+          $major = (& $vswhere -latest -products * -property installationVersion).Split('.')[0]
+          $toolset = if ($major -eq '18') { 'v145' } else { 'v143' }
+
+          # /O2 speed, /Ob3 aggressive inlining, /Gw + /OPT:REF,ICF drop unused
+          # code and data. _CL_ is appended last, so it overrides the project's
+          # /Ob1. No /MP: the project uses #import, which forbids it.
+          $env:CL   = '/Gw /Zc:inline'
+          $env:_CL_ = '/O2 /Ob3 /arch:AVX2'
+          $env:LINK = '/OPT:REF /OPT:ICF'
+
+          & $msbuild CP_Main_10.sln /t:CP_Main /m /nologo /v:m `
+              /p:Configuration=Release /p:Platform=x64 "/p:PlatformToolset=$toolset" `
+              /p:WholeProgramOptimization=true `
+              "/flp:logfile=$env:GITHUB_WORKSPACE\errors.log;errorsonly"
+
+      - name: Package
+        working-directory: src
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products * -property installationPath
+          $out = Join-Path $env:GITHUB_WORKSPACE 'dist'
+          New-Item -ItemType Directory -Force "$out\Addins", "$out\redist" | Out-Null
+          Copy-Item Release64\Ditto.exe $out -ErrorAction Stop
+          Copy-Item Release64\*.dll $out
+          Copy-Item Release64\Addins\*.dll "$out\Addins"
+          # Matching runtime DLLs, needed only if Ditto.exe will not start.
+          Copy-Item "$vs\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT\*.dll" "$out\redist"
+          Copy-Item "$vs\VC\Redist\MSVC\*\x64\Microsoft.VC*.MFC\*.dll" "$out\redist"
+          Compress-Archive -Path "$out\*" -DestinationPath "$env:GITHUB_WORKSPACE\Ditto-RTL.zip"
+
+      - name: Publish the ZIP as a release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "build-${{ github.run_number }}" Ditto-RTL.zip `
+              --repo "${{ github.repository }}" `
+              --title "Ditto RTL build ${{ github.run_number }}" `
+              --notes "x64 build of sabrogden/Ditto $env:DITTO_COMMIT with ditto-rtl.patch (GPL-3.0)."
+
+      - name: Show compile errors
+        if: failure()
+        run: |
+          if (Test-Path errors.log) { Get-Content errors.log }
