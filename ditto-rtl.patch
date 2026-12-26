@@ -1,0 +1,669 @@
+diff --git a/src/QListCtrl.cpp b/src/QListCtrl.cpp
+index 3c9cf30..a438fbb 100644
+--- a/src/QListCtrl.cpp
++++ b/src/QListCtrl.cpp
+@@ -10,6 +10,7 @@
+ #include "DittoCopyBuffer.h"
+ #include <atlbase.h>
+ #include "DrawHTML.h"
++#include "RtlText.h"	// Hebrew/Arabic right-to-left drawing
+ #include "..\Shared\TextConvert.h"
+ #include <cmath>
+ #include <vector>
+@@ -270,9 +271,11 @@ BEGIN_MESSAGE_MAP(CQListCtrl, CListCtrl)
+ 	//}}AFX_MSG_MAP
+ 	ON_NOTIFY_EX_RANGE(TTN_NEEDTEXTW, 0, 0xFFFF, OnToolTipText)
+ 	ON_NOTIFY_EX_RANGE(TTN_NEEDTEXTA, 0, 0xFFFF, OnToolTipText)
++	ON_NOTIFY_EX_RANGE(TTN_POP, 0, 0xFFFF, OnToolTipPop)
+ 	ON_WM_KILLFOCUS()
+ 	ON_WM_MEASUREITEM_REFLECT()
+ 	ON_WM_MOUSEHWHEEL()
++	ON_MESSAGE(LVM_SCROLL, OnLvmScroll)
+ END_MESSAGE_MAP()
+ 
+ /////////////////////////////////////////////////////////////////////////////
+@@ -588,12 +591,41 @@ void CQListCtrl::OnCustomdrawList(NMHDR* pNMHDR, LRESULT* pResult)
+ 			}
+ 		}
+ 
+-		if (DrawRtfText(nItem, rcText, pDC) == FALSE)
++		// RTL: decide from the plain description, before any search tags are added.
++		const bool rtlClip = RtlText::Detect(csText, csText.GetLength()) == RtlText::DIR_RTL;
++
++		// The RTF renderer lays text out left-to-right, so Hebrew clips skip it.
++		if (rtlClip || DrawRtfText(nItem, rcText, pDC) == FALSE)
+ 		{
+ 			auto highlightColor = CGetSetOptions::m_Theme.SearchTextHighlight();
+ 			//use unprintable characters so it doesn't find copied html to convert
+-			if (m_searchText.GetLength() > 0 &&
+-				FindNoCaseAndInsert(csText, m_searchText, StrF(_T("\x01\x04 color='#%02x%02x%02x'\x02"), GetRValue(highlightColor), GetGValue(highlightColor), GetBValue(highlightColor)), _T("\x01\x03\x04\x02"), m_linesPerRow) > 0)
++			const bool hasHits = m_searchText.GetLength() > 0 &&
++				FindNoCaseAndInsert(csText, m_searchText, StrF(_T("\x01\x04 color='#%02x%02x%02x'\x02"), GetRValue(highlightColor), GetGValue(highlightColor), GetBValue(highlightColor)), _T("\x01\x03\x04\x02"), m_linesPerRow) > 0;
++
++			if (rtlClip)
++			{
++				// The column is 2500px wide and the list is made wider than its
++				// parent to hide the scrollbar. Right-align to what is VISIBLE,
++				// otherwise the text would be drawn off screen.
++				CRect rcVisible;
++				GetClientRect(rcVisible);
++				if (CWnd* pParent = GetParent())
++				{
++					CRect rcParent;
++					pParent->GetClientRect(rcParent);
++					pParent->MapWindowPoints(this, rcParent);
++					if (rcParent.right < rcVisible.right)
++						rcVisible.right = rcParent.right;
++				}
++
++				CRect rcRtl = rcText;
++				const int rightEdge = rcVisible.right - m_windowDpi->Scale(4);
++				if (rcRtl.right > rightEdge)
++					rcRtl.right = rightEdge;
++
++				RtlText::DrawRtlClip(pDC->m_hDC, csText, csText.GetLength(), rcRtl, highlightColor);
++			}
++			else if (hasHits)
+ 			{
+ 				DrawHTML(pDC->m_hDC, csText, csText.GetLength(), rcText, DT_VCENTER | DT_EXPANDTABS | DT_NOPREFIX);
+ 			}
+@@ -1264,6 +1296,17 @@ BOOL CQListCtrl::OnToolTipText(UINT id, NMHDR* pNMHDR, LRESULT* pResult)
+ 	//Replace the tabs with spaces, the tooltip didn't like the \t s
+ 	strTipText.Replace(_T("\t"), _T("  "));
+ 
++	// Right-to-left tooltip for Hebrew clips. The direction is decided by the
++	// clip text only: the English details appended below it must not count.
++	int detailsStart = strTipText.Find(_T("\r\nDatabase ID: "));
++	if (detailsStart < 0)
++		detailsStart = strTipText.GetLength();
++	const bool rtlTip = RtlText::Detect(strTipText, detailsStart) == RtlText::DIR_RTL;
++	if (rtlTip)
++		strTipText = RtlText::EmbedLtrLines(strTipText).c_str();
++	// MFC shares one tooltip window between controls, so always set or clear.
++	RtlText::SetMirrored(pNMHDR->hwndFrom, rtlTip);
++
+ 	int nLength = strTipText.GetLength() + 2;
+ 
+ #ifndef _UNICODE
+@@ -1314,6 +1357,15 @@ BOOL CQListCtrl::OnToolTipText(UINT id, NMHDR* pNMHDR, LRESULT* pResult)
+ 	return TRUE;    // message was handled
+ }
+ 
++// The tooltip is closing: un-mirror it, because the same window also serves
++// the tooltips of other controls.
++BOOL CQListCtrl::OnToolTipPop(UINT, NMHDR* pNMHDR, LRESULT* pResult)
++{
++	RtlText::SetMirrored(pNMHDR->hwndFrom, false);
++	*pResult = 0;
++	return FALSE;
++}
++
+ INT_PTR CQListCtrl::OnToolHitTest(CPoint point, TOOLINFO* pTI) const
+ {
+ 	CRect rect;
+@@ -1862,6 +1914,9 @@ CClipFormatQListCtrl* CQListCtrl::GetItem_CF_RTF_ClipFormat(int nItem)
+ void CQListCtrl::OnHScroll(UINT nSBCode, UINT nPos, CScrollBar* pScrollBar)
+ {
+ 	CListCtrl::OnHScroll(nSBCode, nPos, pScrollBar);
++	// RTL rows are anchored to the visible right edge, so scrolled pixels
++	// cannot be reused.
++	Invalidate(FALSE);
+ }
+ 
+ void CQListCtrl::DestroyAndCreateAccelerator(BOOL bCreate, CppSQLite3DB& db)
+@@ -2331,4 +2386,13 @@ void CQListCtrl::OnMouseHWheel(UINT nFlags, short zDelta, CPoint pt)
+ 	}
+ 
+ 	//CListCtrl::OnMouseHWheel(nFlags, zDelta, pt);
+-}
+\ No newline at end of file
++}
++
++// Programmatic scrolling (CListCtrl::Scroll): repaint, for the same reason as
++// in OnHScroll.
++LRESULT CQListCtrl::OnLvmScroll(WPARAM, LPARAM)
++{
++	const LRESULT result = Default();
++	Invalidate(FALSE);
++	return result;
++}
+diff --git a/src/QListCtrl.h b/src/QListCtrl.h
+index 01ef076..8871d03 100644
+--- a/src/QListCtrl.h
++++ b/src/QListCtrl.h
+@@ -223,6 +223,8 @@ protected:
+ public:
+ 	afx_msg void OnKillFocus(CWnd* pNewWnd);
+ 	afx_msg void OnMouseHWheel(UINT nFlags, short zDelta, CPoint pt);
++	afx_msg BOOL OnToolTipPop(UINT id, NMHDR* pNMHDR, LRESULT* pResult);	// RTL tooltip reset
++	afx_msg LRESULT OnLvmScroll(WPARAM wParam, LPARAM lParam);	// RTL repaint
+ };
+ 
+ /////////////////////////////////////////////////////////////////////////////
+diff --git a/src/QPasteWnd.cpp b/src/QPasteWnd.cpp
+index 08fedfc..019dc8e 100644
+--- a/src/QPasteWnd.cpp
++++ b/src/QPasteWnd.cpp
+@@ -741,6 +741,8 @@ void CQPasteWnd::MoveControls()
+ 		m_noSearchResultsStatic.ShowWindow(SW_HIDE);
+ 
+ 		m_lstHeader.MoveWindow(0, topOfListBox, cx + extraSize, cy - listBoxBottomOffset - topOfListBox + extraSize + 1);
++		// RTL rows are right aligned, so a width change moves them: repaint all.
++		m_lstHeader.Invalidate(FALSE);
+ 		
+ 		// Update modern scrollbar position and visibility (only if enabled)
+ 		if (CGetSetOptions::m_useModernScrollBar)
+diff --git a/src/RtlText.h b/src/RtlText.h
+new file mode 100644
+index 0000000..78cedb7
+--- /dev/null
++++ b/src/RtlText.h
+@@ -0,0 +1,415 @@
++// RtlText.h - right-to-left (Hebrew / Arabic) display support for Ditto.
++//
++// Pure Win32 (no MFC), header-only, so that no project file has to change.
++//
++// Direction rule, used by the clip list and by the preview window:
++//   a text is RTL if it contains RTL letters AND
++//   (its first letter is RTL  OR  RTL letters outnumber LTR letters).
++// So a Hebrew sentence that opens with an English word is still RTL,
++// while a path, a URL or source code with a short Hebrew comment stays LTR.
++#pragma once
++
++#include <windows.h>
++#include <richedit.h>
++#include <usp10.h>
++#include <string>
++#include <vector>
++
++#ifdef _MSC_VER
++#pragma comment(lib, "usp10.lib")
++#endif
++
++namespace RtlText
++{
++    enum Dir { DIR_NEUTRAL, DIR_LTR, DIR_RTL };
++
++    // Only the start of a huge clip is examined; enough to decide, and cheap.
++    const int SCAN_LIMIT = 4096;
++
++    inline Dir Detect(const wchar_t* text, int len)
++    {
++        if (len > SCAN_LIMIT)
++            len = SCAN_LIMIT;
++
++        int ltr = 0, rtl = 0;
++        Dir first = DIR_NEUTRAL;
++        WORD types[256];
++
++        for (int pos = 0; pos < len; pos += 256)
++        {
++            const int n = (len - pos > 256) ? 256 : len - pos;
++            // CT_CTYPE2 is the Windows bidirectional class of each character.
++            if (!GetStringTypeW(CT_CTYPE2, text + pos, n, types))
++                break;
++
++            for (int i = 0; i < n; ++i)
++            {
++                if (types[i] == C2_LEFTTORIGHT)
++                {
++                    ++ltr;
++                    if (first == DIR_NEUTRAL) first = DIR_LTR;
++                }
++                else if (types[i] == C2_RIGHTTOLEFT)
++                {
++                    ++rtl;
++                    if (first == DIR_NEUTRAL) first = DIR_RTL;
++                }
++            }
++        }
++
++        if (rtl == 0)
++            return ltr ? DIR_LTR : DIR_NEUTRAL;
++        return (first == DIR_RTL || rtl > ltr) ? DIR_RTL : DIR_LTR;
++    }
++
++    // ------------------------------------------------------------------ list
++
++    struct Range { int start; int end; };
++    struct Line { std::wstring text; std::vector<Range> hits; };
++
++    const size_t MAX_LINES = 100;
++    const size_t MAX_LINE_CHARS = 2048;
++
++    // Splits the string into lines. When a search is active, Ditto has already
++    // inserted DrawHTML control tags into it (see FindNoCaseAndInsert):
++    //   \x01 \x04 ... \x02   highlight starts
++    //   \x01 \x03 ... \x02   highlight ends
++    //   \x01 \x05 \x02       line break
++    // They are removed here and remembered as character ranges.
++    inline std::vector<Line> Parse(const wchar_t* s, int len)
++    {
++        std::vector<Line> lines(1);
++        bool inHit = false;
++
++        auto closeHit = [&lines]()
++        {
++            Line& l = lines.back();
++            if (!l.hits.empty() && l.hits.back().end < 0)
++                l.hits.back().end = (int)l.text.size();
++        };
++        auto newLine = [&]()
++        {
++            closeHit();
++            lines.push_back(Line());
++            if (inHit)
++                lines.back().hits.push_back(Range{ 0, -1 });
++        };
++
++        for (int i = 0; i < len && lines.size() <= MAX_LINES; ++i)
++        {
++            const wchar_t c = s[i];
++            if (c == 1)
++            {
++                const wchar_t kind = (i + 1 < len) ? s[i + 1] : 0;
++                while (i < len && s[i] != 2)
++                    ++i;
++
++                if (kind == 4)
++                {
++                    inHit = true;
++                    lines.back().hits.push_back(Range{ (int)lines.back().text.size(), -1 });
++                }
++                else if (kind == 3)
++                {
++                    inHit = false;
++                    closeHit();
++                }
++                else if (kind == 5)
++                {
++                    newLine();
++                }
++            }
++            else if (c == L'\r' || c == L'\n')
++            {
++                if (c == L'\r' && i + 1 < len && s[i + 1] == L'\n')
++                    ++i;
++                newLine();
++            }
++            else if (lines.back().text.size() < MAX_LINE_CHARS)
++            {
++                // Tab stops are laid out left-to-right by GDI, so use spaces.
++                if (c == L'\t')
++                    lines.back().text.append(4, L' ');
++                else
++                    lines.back().text.push_back(c);
++            }
++        }
++        closeHit();
++        return lines;
++    }
++
++    // Draws a clip that Detect() classified as RTL. Every line is right
++    // aligned; each line gets its own reading order, so an English or code
++    // line inside a Hebrew clip keeps its punctuation in the right place.
++    // Uses the font, text colour and background mode already set on the DC.
++    inline void DrawRtlClip(HDC hdc, const wchar_t* text, int len,
++                            const RECT& rc, COLORREF highlight)
++    {
++        if (rc.right <= rc.left)
++            return;
++
++        TEXTMETRICW tm;
++        GetTextMetricsW(hdc, &tm);
++        const std::vector<Line> lines = Parse(text, len);
++        int y = rc.top;
++
++        for (size_t n = 0; n < lines.size() && y < rc.bottom; ++n, y += tm.tmHeight)
++        {
++            const Line& line = lines[n];
++            const int count = (int)line.text.size();
++            if (count == 0)
++                continue;
++
++            // A line with no letters at all (digits, symbols) follows the clip.
++            const bool lineRtl = Detect(line.text.c_str(), count) != DIR_LTR;
++
++            // Normal case: DrawText, the same path Windows itself uses for
++            // right-to-left text (reordering, font fallback, clipping).
++            SCRIPT_STRING_ANALYSIS ssa = NULL;
++            if (!line.hits.empty())
++            {
++                // Search highlight needs character positions, so lay the line
++                // out with Uniscribe. The base level is stated in SCRIPT_STATE
++                // as well as by SSA_RTL.
++                SCRIPT_CONTROL control = {};
++                SCRIPT_STATE state = {};
++                state.uBidiLevel = lineRtl ? 1 : 0;
++                if (FAILED(ScriptStringAnalyse(hdc, line.text.c_str(), count,
++                        count * 3 / 2 + 16, -1,
++                        SSA_GLYPHS | SSA_FALLBACK | SSA_LINK | (lineRtl ? SSA_RTL : 0),
++                        0, &control, &state, NULL, NULL, NULL, &ssa)))
++                    ssa = NULL;
++            }
++
++            if (ssa == NULL)
++            {
++                // A too-long line must keep its BEGINNING visible: that is the
++                // right end of an RTL line, and the left end of an LTR line.
++                SIZE extent = { 0, 0 };
++                GetTextExtentPoint32W(hdc, line.text.c_str(), count, &extent);
++                const bool right = lineRtl || extent.cx <= rc.right - rc.left;
++
++                RECT r = { rc.left, y, rc.right,
++                           (y + tm.tmHeight < rc.bottom) ? y + tm.tmHeight : rc.bottom };
++                DrawTextW(hdc, line.text.c_str(), count, &r,
++                    DT_SINGLELINE | DT_NOPREFIX | (right ? DT_RIGHT : DT_LEFT) |
++                    (lineRtl ? DT_RTLREADING : 0));
++                continue;
++            }
++
++            const SIZE* size = ScriptString_pSize(ssa);
++            const int width = size ? size->cx : 0;
++            // Same alignment rule as above.
++            const int x = (lineRtl || width <= rc.right - rc.left)
++                              ? rc.right - width : rc.left;
++
++            ScriptStringOut(ssa, x, y, ETO_CLIPPED, &rc, 0, 0, FALSE);
++
++            // Search highlight: redraw the same laid-out line, clipped to the
++            // matched characters, in the highlight colour. Character by
++            // character, because a match can be split visually in bidi text.
++            {
++                const COLORREF old = SetTextColor(hdc, highlight);
++                for (const Range& hit : line.hits)
++                {
++                    for (int cp = hit.start; cp < hit.end && cp < count; ++cp)
++                    {
++                        int a = 0, b = 0;
++                        if (FAILED(ScriptStringCPtoX(ssa, cp, FALSE, &a)) ||
++                            FAILED(ScriptStringCPtoX(ssa, cp, TRUE, &b)))
++                            continue;
++
++                        RECT cell = { x + (a < b ? a : b), y,
++                                      x + (a < b ? b : a), y + tm.tmHeight };
++                        RECT clip;
++                        if (IntersectRect(&clip, &cell, &rc))
++                        {
++                            // Clip through the DC: exact for every script run.
++                            const int saved = SaveDC(hdc);
++                            IntersectClipRect(hdc, clip.left, clip.top, clip.right, clip.bottom);
++                            ScriptStringOut(ssa, x, y, 0, NULL, 0, 0, FALSE);
++                            RestoreDC(hdc, saved);
++                        }
++                    }
++                }
++                SetTextColor(hdc, old);
++            }
++            ScriptStringFree(&ssa);
++        }
++    }
++
++    // --------------------------------------------------------- preview window
++
++    const int MAX_PARAGRAPHS = 5000;
++
++    inline void SetPara(HWND edit, LONG from, LONG to, bool rtlOrder, bool alignRight, bool setAlign)
++    {
++        CHARRANGE sel = { from, to };
++        SendMessageW(edit, EM_EXSETSEL, 0, (LPARAM)&sel);
++
++        PARAFORMAT2 pf;
++        ZeroMemory(&pf, sizeof(pf));
++        pf.cbSize = sizeof(pf);
++        pf.dwMask = PFM_RTLPARA | (setAlign ? PFM_ALIGNMENT : 0);
++        pf.wEffects = rtlOrder ? PFE_RTLPARA : 0;
++        pf.wAlignment = alignRight ? PFA_RIGHT : PFA_LEFT;
++        SendMessageW(edit, EM_SETPARAFORMAT, 0, (LPARAM)&pf);
++    }
++
++    // Applies paragraph direction to a RichEdit control after its content was
++    // set. Returns true if the document is RTL.
++    //   plainText = true : the control holds plain text, so we own all formats.
++    //   plainText = false: RTF; only Hebrew paragraphs are touched, and the
++    //                      author's centred paragraphs stay centred.
++    inline bool ApplyToRichEdit(HWND edit, bool plainText)
++    {
++        GETTEXTLENGTHEX lengthQuery = { GTL_NUMCHARS | GTL_PRECISE, 1200 };
++        const LONG length = (LONG)SendMessageW(edit, EM_GETTEXTLENGTHEX, (WPARAM)&lengthQuery, 0);
++        if (length <= 0)
++            return false;
++
++        // GT_DEFAULT gives one '\r' per paragraph break, so string indexes
++        // are the same as the control's character positions.
++        std::vector<wchar_t> buffer(length + 1, 0);
++        GETTEXTEX getText = { (DWORD)(buffer.size() * sizeof(wchar_t)), GT_DEFAULT, 1200, NULL, NULL };
++        const LONG got = (LONG)SendMessageW(edit, EM_GETTEXTEX, (WPARAM)&getText, (LPARAM)buffer.data());
++        const bool docRtl = Detect(buffer.data(), got) == DIR_RTL;
++
++        if (!plainText && !docRtl)
++            return false;
++
++        CHARRANGE oldSel;
++        SendMessageW(edit, EM_EXGETSEL, 0, (LPARAM)&oldSel);
++        const LRESULT events = SendMessageW(edit, EM_SETEVENTMASK, 0, 0);
++        SendMessageW(edit, WM_SETREDRAW, FALSE, 0);
++
++        // Plain text: set the whole document first. This also clears the RTL
++        // format that a previously shown Hebrew clip may have left behind.
++        if (plainText)
++            SetPara(edit, 0, -1, docRtl, docRtl, true);
++
++        if (docRtl)
++        {
++            LONG start = 0;
++            int paragraphs = 0;
++            for (LONG i = 0; i <= got && paragraphs < MAX_PARAGRAPHS; ++i)
++            {
++                if (i < got && buffer[i] != L'\r' && buffer[i] != L'\n')
++                    continue;
++
++                const bool paraLtr = Detect(buffer.data() + start, i - start) == DIR_LTR;
++                if (plainText)
++                {
++                    // Already right aligned; only fix the reading order.
++                    if (paraLtr)
++                        SetPara(edit, start, i, false, true, false);
++                }
++                else if (!paraLtr)
++                {
++                    CHARRANGE sel = { start, i };
++                    SendMessageW(edit, EM_EXSETSEL, 0, (LPARAM)&sel);
++                    PARAFORMAT2 current;
++                    ZeroMemory(&current, sizeof(current));
++                    current.cbSize = sizeof(current);
++                    SendMessageW(edit, EM_GETPARAFORMAT, 0, (LPARAM)&current);
++                    SetPara(edit, start, i, true, true, current.wAlignment != PFA_CENTER);
++                }
++                start = i + 1;
++                ++paragraphs;
++            }
++        }
++
++        SendMessageW(edit, EM_EXSETSEL, 0, (LPARAM)&oldSel);
++        SendMessageW(edit, WM_SETREDRAW, TRUE, 0);
++        SendMessageW(edit, EM_SETEVENTMASK, 0, events);
++        InvalidateRect(edit, NULL, TRUE);
++        return docRtl;
++    }
++
++    // ---------------------------------------------------------- hover tooltip
++
++    // In an RTL tooltip every line has an RTL base direction. Lines that are
++    // LTR (English, code, the "Added: ..." details) are wrapped in a Unicode
++    // left-to-right embedding, LRE ... PDF, so their punctuation stays put.
++    inline std::wstring EmbedLtrLines(const wchar_t* text)
++    {
++        std::wstring out;
++        const wchar_t* p = text;
++        while (*p)
++        {
++            const size_t len = wcscspn(p, L"\r\n");
++            if (len > 0 && Detect(p, (int)len) == DIR_LTR)
++            {
++                out.push_back((wchar_t)0x202A);
++                out.append(p, len);
++                out.push_back((wchar_t)0x202C);
++            }
++            else
++            {
++                out.append(p, len);
++            }
++            p += len;
++            while (*p == L'\r' || *p == L'\n')
++                out.push_back(*p++);
++        }
++        return out;
++    }
++
++    // Mirrored layout is how Windows itself right-aligns a tooltip: DrawText's
++    // "left" becomes the right edge and the reading order becomes RTL.
++    inline void SetMirrored(HWND window, bool rtl)
++    {
++        const LONG_PTR style = GetWindowLongPtrW(window, GWL_EXSTYLE);
++        const LONG_PTR wanted = rtl ? (style | WS_EX_LAYOUTRTL)
++                                    : (style & ~(LONG_PTR)WS_EX_LAYOUTRTL);
++        if (wanted != style)
++            SetWindowLongPtrW(window, GWL_EXSTYLE, wanted);
++    }
++
++    // ----------------------------------------------------------- HTML preview
++
++    // Direction of the visible text of an HTML clip: tags, <style>/<script>
++    // bodies and &entities; are Latin letters that must not be counted.
++    inline bool IsHtmlRtl(const wchar_t* html)
++    {
++        const wchar_t* p = wcsstr(html, L"<!--StartFragment");
++        if (p == NULL)
++            p = html;
++
++        std::wstring text;
++        while (*p && text.size() < (size_t)SCAN_LIMIT)
++        {
++            if (*p == L'<')
++            {
++                const wchar_t* endTag = NULL;
++                if (_wcsnicmp(p, L"<style", 6) == 0) endTag = L"</style";
++                else if (_wcsnicmp(p, L"<script", 7) == 0) endTag = L"</script";
++
++                if (endTag)
++                {
++                    const size_t n = wcslen(endTag);
++                    while (*p && _wcsnicmp(p, endTag, n) != 0)
++                        ++p;
++                }
++                while (*p && *p != L'>')
++                    ++p;
++                if (*p)
++                    ++p;
++                text.push_back(L' ');
++            }
++            else if (*p == L'&')
++            {
++                const wchar_t* q = p + 1;
++                while (*q && q - p < 10 && *q != L';' && *q != L'<' && *q != L' ')
++                    ++q;
++                p = (*q == L';') ? q + 1 : p + 1;
++                text.push_back(L' ');
++            }
++            else
++            {
++                text.push_back(*p++);
++            }
++        }
++        return Detect(text.c_str(), (int)text.size()) == DIR_RTL;
++    }
++}
+diff --git a/src/ToolTipEx.cpp b/src/ToolTipEx.cpp
+index db7cb91..979cef1 100644
+--- a/src/ToolTipEx.cpp
++++ b/src/ToolTipEx.cpp
+@@ -6,6 +6,7 @@
+ #include "ActionEnums.h"
+ #include "HyperLink.h"
+ #include <Richedit.h>
++#include "RtlText.h"	// Hebrew/Arabic right-to-left support
+ 
+ #ifdef _DEBUG
+     #define new DEBUG_NEW
+@@ -856,6 +857,15 @@ void CToolTipEx::SetHtmlText(const CString &html)
+ 		
+ 		m_html.Replace(_T("<body>"), StrF(_T("<body bgcolor=\"%s\">"), colorHex));
+ 
++		// Hebrew HTML fragments usually lose the page's dir attribute.
++		if (RtlText::IsHtmlRtl(m_html))
++		{
++			if (m_html.Left(5).CompareNoCase(_T("<html")) == 0)
++				m_html.Insert(5, _T(" dir=\"rtl\""));
++			else
++				m_html = _T("<div dir=\"rtl\">") + m_html + _T("</div>");
++		}
++
+ 		m_browser.PutSilent(true);
+ 		m_browser.Clear();
+ 		m_browser.Write(m_html);
+@@ -869,6 +879,7 @@ void CToolTipEx::SetRTFText(const CStringA &rtf)
+     m_csRTF = rtf;
+ 	m_RichEdit.SetSel(0, 0);
+ 	
++	ApplyTextDirection(false);
+ 	HighlightSearchText();
+ }
+ 
+@@ -895,6 +906,7 @@ void CToolTipEx::SetToolTipText(const CString &csText)
+ 	cfNew.crTextColor = CGetSetOptions::m_Theme.DescriptionWindowText();
+ 	m_RichEdit.SetDefaultCharFormat(cfNew);
+ 
++	ApplyTextDirection(true);
+ 	HighlightSearchText();
+ }
+ 
+@@ -1343,9 +1355,18 @@ void CToolTipEx::OnFirstWraptext()
+ 	ApplyWordWrap();
+ }
+ 
++// Call after every change of the RichEdit content.
++void CToolTipEx::ApplyTextDirection(bool plainText)
++{
++	m_rtlText = RtlText::ApplyToRichEdit(m_RichEdit.GetSafeHwnd(), plainText);
++	ApplyWordWrap();
++}
++
+ void CToolTipEx::ApplyWordWrap()
+ {
+-	if (CGetSetOptions::GetWrapDescriptionText())
++	// RTL text is always wrapped: in no-wrap mode there is no right margin to
++	// align to.
++	if (CGetSetOptions::GetWrapDescriptionText() || m_rtlText)
+ 	{
+ 		m_RichEdit.SetTargetDevice(NULL, 0);
+ 	}
+@@ -1563,6 +1584,7 @@ void CToolTipEx::OnFirstViewtext()
+ 	m_RichEdit.SetText(m_csText);
+ 
+ 	m_RichEdit.SetSel(0, 0);
++	ApplyTextDirection(true);
+ 	HighlightSearchText();
+ 
+ 	m_RichEdit.ShowWindow(SW_SHOW);
+@@ -1587,6 +1609,7 @@ void CToolTipEx::OnFirstViewrtf()
+ 	m_RichEdit.SetRTF(m_csRTF);
+ 
+ 	m_RichEdit.SetSel(0, 0);
++	ApplyTextDirection(false);
+ 	HighlightSearchText();
+ 
+ 	m_RichEdit.ShowWindow(SW_SHOW);
+diff --git a/src/ToolTipEx.h b/src/ToolTipEx.h
+index 08c6d68..95b5605 100644
+--- a/src/ToolTipEx.h
++++ b/src/ToolTipEx.h
+@@ -112,6 +112,8 @@ protected:
+ 	BOOL IsCursorInToolTip();
+ 	void HighlightSearchText();	
+ 	void ApplyWordWrap();
++	void ApplyTextDirection(bool plainText);	// RTL paragraphs in m_RichEdit
++	bool m_rtlText = false;					// the shown text is RTL
+ 	void SaveWindowSize();
+ 	CString m_mouseDownOnLink;
+ 
