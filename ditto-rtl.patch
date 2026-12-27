@@ -602,19 +602,75 @@ index 577fbff..844022f 100644
  					m_pHandler->OnClipboardChange(m_activeWindow, m_activeWindowTitle);
  
  					m_dwLastCopy = dwNow;
+diff --git a/src/HoverDelay.h b/src/HoverDelay.h
+new file mode 100644
+index 0000000..679bcb6
+--- /dev/null
++++ b/src/HoverDelay.h
+@@ -0,0 +1,49 @@
++// HoverDelay.h - how long the mouse rests on a list item before the tooltip
++// with its content appears. Pure Win32, header-only.
++#pragma once
++
++#include <windows.h>
++#include <commctrl.h>
++
++namespace HoverDelay
++{
++    struct Request { HWND tool; int ms; };
++
++    // MFC keeps one tooltip window per thread and registers the list as its
++    // tool while the mouse is over it, so that is how the right one is found.
++    inline BOOL CALLBACK Apply(HWND window, LPARAM param)
++    {
++        const Request* request = (const Request*)param;
++        wchar_t name[32];
++        if (!GetClassNameW(window, name, 32) || lstrcmpiW(name, L"tooltips_class32") != 0)
++            return TRUE;
++
++        const int count = (int)SendMessageW(window, TTM_GETTOOLCOUNT, 0, 0);
++        for (int i = 0; i < count; ++i)
++        {
++            TTTOOLINFOW info;
++            ZeroMemory(&info, sizeof(info));
++            info.cbSize = TTTOOLINFOW_V1_SIZE;      // accepted by every comctl32
++            if (SendMessageW(window, TTM_ENUMTOOLSW, i, (LPARAM)&info) && info.hwnd == request->tool)
++            {
++                if ((int)SendMessageW(window, TTM_GETDELAYTIME, TTDT_INITIAL, 0) != request->ms)
++                {
++                    // First appearance, and moving from one item to the next.
++                    SendMessageW(window, TTM_SETDELAYTIME, TTDT_INITIAL, MAKELPARAM(request->ms, 0));
++                    SendMessageW(window, TTM_SETDELAYTIME, TTDT_RESHOW, MAKELPARAM(request->ms, 0));
++                }
++                break;
++            }
++        }
++        return TRUE;
++    }
++
++    // ms <= 0 keeps the Windows default. The control stores a 16-bit value.
++    inline void Set(HWND tool, int ms)
++    {
++        if (ms <= 0)
++            return;
++        Request request = { tool, ms > 32767 ? 32767 : ms };
++        EnumThreadWindows(GetCurrentThreadId(), Apply, (LPARAM)&request);
++    }
++}
 diff --git a/src/QListCtrl.cpp b/src/QListCtrl.cpp
-index 3c9cf30..3491dae 100644
+index 3c9cf30..91410cf 100644
 --- a/src/QListCtrl.cpp
 +++ b/src/QListCtrl.cpp
-@@ -10,6 +10,7 @@
+@@ -10,6 +10,8 @@
  #include "DittoCopyBuffer.h"
  #include <atlbase.h>
  #include "DrawHTML.h"
 +#include "RtlText.h"	// Hebrew/Arabic right-to-left drawing
++#include "HoverDelay.h"	// configurable tooltip delay
  #include "..\Shared\TextConvert.h"
  #include <cmath>
  #include <vector>
-@@ -270,9 +271,11 @@ BEGIN_MESSAGE_MAP(CQListCtrl, CListCtrl)
+@@ -270,9 +272,11 @@ BEGIN_MESSAGE_MAP(CQListCtrl, CListCtrl)
  	//}}AFX_MSG_MAP
  	ON_NOTIFY_EX_RANGE(TTN_NEEDTEXTW, 0, 0xFFFF, OnToolTipText)
  	ON_NOTIFY_EX_RANGE(TTN_NEEDTEXTA, 0, 0xFFFF, OnToolTipText)
@@ -626,7 +682,7 @@ index 3c9cf30..3491dae 100644
  END_MESSAGE_MAP()
  
  /////////////////////////////////////////////////////////////////////////////
-@@ -554,6 +557,11 @@ void CQListCtrl::OnCustomdrawList(NMHDR* pNMHDR, LRESULT* pResult)
+@@ -554,6 +558,11 @@ void CQListCtrl::OnCustomdrawList(NMHDR* pNMHDR, LRESULT* pResult)
  
  		DrawBitMap(nItem, rcText, pDC, csText);
  
@@ -638,7 +694,7 @@ index 3c9cf30..3491dae 100644
  		// draw the symbol box
  		if (strSymbols.GetLength() > 0)
  		{
-@@ -588,12 +596,41 @@ void CQListCtrl::OnCustomdrawList(NMHDR* pNMHDR, LRESULT* pResult)
+@@ -588,12 +597,41 @@ void CQListCtrl::OnCustomdrawList(NMHDR* pNMHDR, LRESULT* pResult)
  			}
  		}
  
@@ -683,7 +739,7 @@ index 3c9cf30..3491dae 100644
  			{
  				DrawHTML(pDC->m_hDC, csText, csText.GetLength(), rcText, DT_VCENTER | DT_EXPANDTABS | DT_NOPREFIX);
  			}
-@@ -1264,6 +1301,24 @@ BOOL CQListCtrl::OnToolTipText(UINT id, NMHDR* pNMHDR, LRESULT* pResult)
+@@ -1264,6 +1302,24 @@ BOOL CQListCtrl::OnToolTipText(UINT id, NMHDR* pNMHDR, LRESULT* pResult)
  	//Replace the tabs with spaces, the tooltip didn't like the \t s
  	strTipText.Replace(_T("\t"), _T("  "));
  
@@ -708,7 +764,7 @@ index 3c9cf30..3491dae 100644
  	int nLength = strTipText.GetLength() + 2;
  
  #ifndef _UNICODE
-@@ -1314,6 +1369,15 @@ BOOL CQListCtrl::OnToolTipText(UINT id, NMHDR* pNMHDR, LRESULT* pResult)
+@@ -1314,6 +1370,15 @@ BOOL CQListCtrl::OnToolTipText(UINT id, NMHDR* pNMHDR, LRESULT* pResult)
  	return TRUE;    // message was handled
  }
  
@@ -724,7 +780,18 @@ index 3c9cf30..3491dae 100644
  INT_PTR CQListCtrl::OnToolHitTest(CPoint point, TOOLINFO* pTI) const
  {
  	CRect rect;
-@@ -1862,6 +1926,9 @@ CClipFormatQListCtrl* CQListCtrl::GetItem_CF_RTF_ClipFormat(int nItem)
+@@ -1349,6 +1414,10 @@ int CQListCtrl::OnCreate(LPCREATESTRUCT lpCreateStruct)
+ 	if (CListCtrl::OnCreate(lpCreateStruct) == -1)
+ 		return -1;
+ 
++	// Milliseconds before an item's content tooltip appears (registry or
++	// Ditto.Settings value "ToolTipDelay"; 0 = the Windows default).
++	m_hoverDelay = CGetSetOptions::GetProfileLong(_T("ToolTipDelay"), 1000);
++
+ 	if (CGetSetOptions::m_tooltipTimeout > 0 ||
+ 		CGetSetOptions::m_tooltipTimeout == -1)
+ 	{
+@@ -1862,6 +1931,9 @@ CClipFormatQListCtrl* CQListCtrl::GetItem_CF_RTF_ClipFormat(int nItem)
  void CQListCtrl::OnHScroll(UINT nSBCode, UINT nPos, CScrollBar* pScrollBar)
  {
  	CListCtrl::OnHScroll(nSBCode, nPos, pScrollBar);
@@ -734,7 +801,27 @@ index 3c9cf30..3491dae 100644
  }
  
  void CQListCtrl::DestroyAndCreateAccelerator(BOOL bCreate, CppSQLite3DB& db)
-@@ -2331,4 +2398,13 @@ void CQListCtrl::OnMouseHWheel(UINT nFlags, short zDelta, CPoint pt)
+@@ -1949,7 +2021,8 @@ void CQListCtrl::OnSelectionChange(NMHDR* pNMHDR, LRESULT* pResult)
+ 		if (CGetSetOptions::m_bAllwaysShowDescription)
+ 		{
+ 			KillTimer(TIMER_SHOW_PROPERTIES);
+-			SetTimer(TIMER_SHOW_PROPERTIES, 300, NULL);
++			// Same delay for the large description window that opens by itself.
++			SetTimer(TIMER_SHOW_PROPERTIES, m_hoverDelay > 0 ? m_hoverDelay : 300, NULL);
+ 		}
+ 		if (GetSelectedCount() > 0)
+ 			theApp.SetStatus(NULL, FALSE);
+@@ -2141,6 +2214,9 @@ void CQListCtrl::OnMouseMove(UINT nFlags, CPoint point)
+ 		}
+ 	}
+ 
++	// MFC creates its tooltip on demand, so the delay is checked here.
++	HoverDelay::Set(m_hWnd, m_hoverDelay);
++
+ 	CListCtrl::OnMouseMove(nFlags, point);
+ }
+ 
+@@ -2331,4 +2407,13 @@ void CQListCtrl::OnMouseHWheel(UINT nFlags, short zDelta, CPoint pt)
  	}
  
  	//CListCtrl::OnMouseHWheel(nFlags, zDelta, pt);
@@ -751,20 +838,21 @@ index 3c9cf30..3491dae 100644
 +	return result;
 +}
 diff --git a/src/QListCtrl.h b/src/QListCtrl.h
-index 01ef076..8871d03 100644
+index 01ef076..e6e44be 100644
 --- a/src/QListCtrl.h
 +++ b/src/QListCtrl.h
-@@ -223,6 +223,8 @@ protected:
+@@ -223,6 +223,9 @@ protected:
  public:
  	afx_msg void OnKillFocus(CWnd* pNewWnd);
  	afx_msg void OnMouseHWheel(UINT nFlags, short zDelta, CPoint pt);
++	int m_hoverDelay = 0;		// tooltip delay in ms, 0 = default
 +	afx_msg BOOL OnToolTipPop(UINT id, NMHDR* pNMHDR, LRESULT* pResult);	// RTL tooltip reset
 +	afx_msg LRESULT OnLvmScroll(WPARAM wParam, LPARAM lParam);	// RTL repaint
  };
  
  /////////////////////////////////////////////////////////////////////////////
 diff --git a/src/QPasteWnd.cpp b/src/QPasteWnd.cpp
-index 08fedfc..d25cd74 100644
+index 08fedfc..42eecc5 100644
 --- a/src/QPasteWnd.cpp
 +++ b/src/QPasteWnd.cpp
 @@ -4,6 +4,10 @@
@@ -786,20 +874,21 @@ index 08fedfc..d25cd74 100644
  	ON_COMMAND(ID_MENU_LINESPERROW_1, OnMenuLinesperrow1)
  	ON_COMMAND(ID_MENU_LINESPERROW_2, OnMenuLinesperrow2)
  	ON_COMMAND(ID_MENU_LINESPERROW_3, OnMenuLinesperrow3)
-@@ -525,6 +530,12 @@ int CQPasteWnd::OnCreate(LPCREATESTRUCT lpCreateStruct)
+@@ -525,6 +530,13 @@ int CQPasteWnd::OnCreate(LPCREATESTRUCT lpCreateStruct)
  
  	InvalidateNc();
  
-+	// Superellipse corners with a 2px anti-aliased border. Radius and exponent
-+	// come from the registry (or Ditto.Settings); radius 0 turns them off.
++	// Superellipse corners, a 2px anti-aliased border and a soft shadow. The
++	// values come from the registry (or Ditto.Settings); 0 turns a part off.
 +	Squircle::Attach(m_hWnd, &m_DittoWindow.m_border,
 +		CGetSetOptions::GetProfileLong(_T("CornerRadius"), 22),
-+		CGetSetOptions::GetProfileLong(_T("CornerExponent"), 40));
++		CGetSetOptions::GetProfileLong(_T("CornerExponent"), 40),
++		CGetSetOptions::GetProfileLong(_T("ShadowStrength"), 100));
 +
  	return 0;
  }
  
-@@ -741,6 +752,8 @@ void CQPasteWnd::MoveControls()
+@@ -741,6 +753,8 @@ void CQPasteWnd::MoveControls()
  		m_noSearchResultsStatic.ShowWindow(SW_HIDE);
  
  		m_lstHeader.MoveWindow(0, topOfListBox, cx + extraSize, cy - listBoxBottomOffset - topOfListBox + extraSize + 1);
@@ -808,7 +897,7 @@ index 08fedfc..d25cd74 100644
  		
  		// Update modern scrollbar position and visibility (only if enabled)
  		if (CGetSetOptions::m_useModernScrollBar)
-@@ -1738,10 +1751,22 @@ void CQPasteWnd::ShowRightClickMenu()
+@@ -1738,10 +1752,22 @@ void CQPasteWnd::ShowRightClickMenu()
  			cmSubMenu->CheckMenuItem(ID_MENU_SHOWSTARREDCLIPS, MF_CHECKED);
  		}
  
@@ -1266,12 +1355,12 @@ index 0000000..78cedb7
 +}
 diff --git a/src/Squircle.h b/src/Squircle.h
 new file mode 100644
-index 0000000..e17adbf
+index 0000000..b8b04bf
 --- /dev/null
 +++ b/src/Squircle.h
-@@ -0,0 +1,314 @@
-+// Squircle.h - superellipse ("squircle") corners with a smooth border for a
-+// popup window. Pure Win32, header-only: Squircle::Attach() and nothing else.
+@@ -0,0 +1,430 @@
++// Squircle.h - superellipse ("squircle") corners, a smooth border and a soft
++// three-layer drop shadow for a popup window. Pure Win32, header-only: Squircle::Attach() and nothing else.
 +//
 +// How it works
 +//   A window region can only cut whole pixels, so it cannot be smooth by
@@ -1279,10 +1368,14 @@ index 0000000..e17adbf
 +//    1. the window is clipped by a superellipse region and paints a curved
 +//       border itself;
 +//    2. a click-through, per-pixel-alpha "rim" window, owned by the window,
-+//       draws the anti-aliased border ring over that hard edge.
++//       draws the anti-aliased border ring over that hard edge, and the
++//       shadow around it.
++//   The shadow is calculated once per window size into one bitmap; Windows'
++//   compositor (DWM) then blends that bitmap on the GPU, so no extra GPU code
++//   is needed and moving costs nothing.
 +//   A second window could trail behind while being dragged, so the rim is
 +//   hidden on the first WM_MOVING / WM_SIZING and shown again when the move
-+//   ends. Nothing can lag, only the smoothing pauses during the drag.
++//   ends. Nothing can lag; only smoothing and shadow pause during the drag.
 +#pragma once
 +
 +#include <windows.h>
@@ -1342,41 +1435,143 @@ index 0000000..e17adbf
 +        return CreatePolygonRgn(pts.data(), (int)pts.size(), WINDING);
 +    }
 +
-+    // Anti-aliased ring of 'border' pixels as premultiplied BGRA.
-+    inline void RenderRing(DWORD* bits, const Shape& s, int border, COLORREF color)
++    // ------------------------------------------------------------ the shadow
++    // Three layers, as modern interfaces do it: a tight dark "contact" shadow
++    // that separates the edge, a medium "key" shadow, and a wide faint
++    // "ambient" one. Sizes are logical pixels (96 DPI); dy is downwards.
++    struct Layer { double dy, sigma, alpha; };
++    const Layer LAYERS[3] = {
++        {  1.0,  1.2, 0.20 },   // contact
++        {  4.0,  5.0, 0.15 },   // key
++        { 10.0, 14.0, 0.18 } }; // ambient
++
++    struct Margins { int left, top, right, bottom; };
++
++    // Room the shadow needs around the window: 2.5 sigma plus the offset.
++    inline Margins ShadowMargins(int dpi, int strength)
++    {
++        Margins m = { 0, 0, 0, 0 };
++        if (strength <= 0)
++            return m;
++        const double k = dpi / 96.0;
++        for (const Layer& l : LAYERS)
++        {
++            const int side = (int)ceil(2.5 * l.sigma * k);
++            const int top = (int)ceil((2.5 * l.sigma - l.dy) * k);
++            const int bottom = (int)ceil((2.5 * l.sigma + l.dy) * k);
++            if (side > m.left) m.left = m.right = side;
++            if (top > m.top) m.top = top;
++            if (bottom > m.bottom) m.bottom = bottom;
++        }
++        return m;
++    }
++
++    // Signed distance from the outline: negative inside, positive outside.
++    inline double Distance(const Shape& s, double x, double y)
++    {
++        const double qx = fabs(x - s.w * 0.5) - (s.w * 0.5 - s.r);
++        const double qy = fabs(y - s.h * 0.5) - (s.h * 0.5 - s.r);
++        if (qx > 0 && qy > 0)
++            return pow(pow(qx, s.n) + pow(qy, s.n), 1.0 / s.n) - s.r;
++        return (qx > qy ? qx : qy) - s.r;
++    }
++
++    // Combined opacity (0..1) of the three black layers at a window point.
++    inline double ShadowAt(const Shape& s, double x, double y, double k, double strength)
++    {
++        double clear = 1.0;                       // light that gets through
++        for (const Layer& l : LAYERS)
++        {
++            // 0.5 * erfc is the exact profile of a Gaussian-blurred edge.
++            const double d = Distance(s, x, y - l.dy * k);
++            double a = l.alpha * strength * 0.5 * erfc(d / (l.sigma * k * 1.4142135623730951));
++            if (a > 1) a = 1;
++            clear *= 1.0 - a;
++        }
++        return 1.0 - clear;
++    }
++
++    // Draws the anti-aliased ring of 'border' pixels and the shadow outside the
++    // shape, as premultiplied BGRA. The canvas is the window plus the margins.
++    inline void RenderFrame(DWORD* bits, const Shape& s, const Margins& m,
++                            int border, COLORREF color, int dpi, int strength)
 +    {
 +        const int cr = GetRValue(color), cg = GetGValue(color), cb = GetBValue(color);
 +        const int edge = (int)ceil(s.r) + 1;      // size of the curved corner area
-+        for (int y = 0; y < s.h; ++y)
++        const int width = s.w + m.left + m.right;
++        const int height = s.h + m.top + m.bottom;
++        const double k = dpi / 96.0, power = strength / 100.0;
++        // Ordered dithering hides the steps of a very faint 8-bit gradient.
++        static const int bayer[4][4] = {
++            { 0, 8, 2, 10 }, { 12, 4, 14, 6 }, { 3, 11, 1, 9 }, { 15, 7, 13, 5 } };
++        // Along a straight side the shadow depends on one coordinate only, so
++        // it is calculated once per row or column. 'reach' = corner + offset.
++        const int reach = edge + (int)ceil(LAYERS[2].dy * k) + 1;
++        std::vector<double> column(width, -1.0);
++
++        for (int Y = 0; Y < height; ++Y)
 +        {
++            const int y = Y - m.top;              // window coordinates
++            const bool rowInside = y >= 0 && y < s.h;
 +            const bool cornerY = y < edge || y >= s.h - edge;
 +            const bool bandY = y < border || y >= s.h - border;
-+            for (int x = 0; x < s.w; ++x)
++            const bool middleY = y >= reach && y < s.h - reach;
++            double row = -1.0;
++            for (int X = 0; X < width; ++X)
 +            {
++                const int x = X - m.left;
++                const bool inWindow = rowInside && x >= 0 && x < s.w;
 +                const bool cornerX = x < edge || x >= s.w - edge;
-+                int alpha = 0;
-+                if (cornerX && cornerY)
++                int ring = 0;                     // ring opacity, 0..255
++                double outside = 1.0;             // part of the pixel outside
++                if (inWindow && cornerX && cornerY)
 +                {
-+                    int hits = 0;                 // 4 x 4 supersampling
++                    int hits = 0, covered = 0;    // 4 x 4 supersampling
 +                    for (int j = 0; j < 4; ++j)
 +                        for (int i = 0; i < 4; ++i)
 +                        {
 +                            const double px = x + (i + 0.5) / 4.0, py = y + (j + 0.5) / 4.0;
-+                            if (Inside(s, px, py, 0) && !Inside(s, px, py, border))
-+                                ++hits;
++                            if (Inside(s, px, py, 0))
++                            {
++                                ++covered;
++                                if (!Inside(s, px, py, border))
++                                    ++hits;
++                            }
 +                        }
-+                    alpha = hits * 255 / 16;
++                    ring = hits * 255 / 16;
++                    outside = 1.0 - covered / 16.0;
 +                }
-+                else if (bandY || x < border || x >= s.w - border)
-+                    alpha = 255;                  // straight edge
-+                else if (!cornerY)
++                else if (inWindow)
 +                {
-+                    x = s.w - border - 1;         // skip the empty middle
-+                    continue;
++                    outside = 0;
++                    if (bandY || x < border || x >= s.w - border)
++                        ring = 255;               // straight edge
++                    else if (!cornerY)
++                    {
++                        X = s.w - border - 1 + m.left;  // skip the empty middle
++                        continue;
++                    }
++                }
++
++                int alpha = ring;
++                if (strength > 0 && outside > 0)
++                {
++                    double value;
++                    if (x >= reach && x < s.w - reach)      // top or bottom side
++                        value = (row < 0) ? (row = ShadowAt(s, x + 0.5, y + 0.5, k, power)) : row;
++                    else if (middleY)                       // left or right side
++                        value = (column[X] < 0) ? (column[X] = ShadowAt(s, x + 0.5, y + 0.5, k, power)) : column[X];
++                    else                                    // around a corner
++                        value = ShadowAt(s, x + 0.5, y + 0.5, k, power);
++                    const double shadow = value * outside;
++                    // Black under the ring: only the opacity grows.
++                    int extra = (int)(shadow * (255 - ring) + (bayer[Y & 3][X & 3] + 0.5) / 16.0);
++                    if (extra > 255 - ring) extra = 255 - ring;
++                    alpha += extra;
 +                }
 +                if (alpha)
-+                    bits[(size_t)y * s.w + x] = ((DWORD)alpha << 24) | ((cr * alpha / 255) << 16) |
-+                                                ((cg * alpha / 255) << 8) | (cb * alpha / 255);
++                    bits[(size_t)Y * width + X] = ((DWORD)alpha << 24) | ((cr * ring / 255) << 16) |
++                                                  ((cg * ring / 255) << 8) | (cb * ring / 255);
 +            }
 +        }
 +    }
@@ -1386,10 +1581,11 @@ index 0000000..e17adbf
 +        HWND rim;
 +        const COLORREF* color;      // read live, the owner may change it
 +        int radius, exponent10;     // logical pixels; exponent x 10
++        int shadow;                 // strength in percent, 0 = none
 +        bool moving;
 +        // what is currently applied, to avoid needless work
 +        int rgnW, rgnH, rgnInset;
-+        int rimW, rimH, rimBorder;
++        int rimW, rimH, rimDpi;
 +        COLORREF rimColor;
 +        BYTE rimAlpha;
 +    };
@@ -1466,13 +1662,17 @@ index 0000000..e17adbf
 +            alpha = a;
 +
 +        const int border = BorderPx(w);
-+        if (s.w != st.rimW || s.h != st.rimH || border != st.rimBorder ||
++        const int dpi = Dpi(w);
++        const Margins m = ShadowMargins(dpi, st.shadow);
++        const int width = s.w + m.left + m.right, height = s.h + m.top + m.bottom;
++        const int left = rc.left - m.left, top = rc.top - m.top;
++        if (s.w != st.rimW || s.h != st.rimH || dpi != st.rimDpi ||
 +            *st.color != st.rimColor || alpha != st.rimAlpha)
 +        {
 +            BITMAPINFO bi = {};
 +            bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-+            bi.bmiHeader.biWidth = s.w;
-+            bi.bmiHeader.biHeight = -s.h;             // top-down
++            bi.bmiHeader.biWidth = width;
++            bi.bmiHeader.biHeight = -height;          // top-down
 +            bi.bmiHeader.biPlanes = 1;
 +            bi.bmiHeader.biBitCount = 32;
 +            void* bits = NULL;
@@ -1482,13 +1682,13 @@ index 0000000..e17adbf
 +            if (bmp)
 +            {
 +                HGDIOBJ old = SelectObject(mem, bmp);
-+                RenderRing((DWORD*)bits, s, border, *st.color);
-+                POINT dst = { rc.left, rc.top }, src = { 0, 0 };
-+                SIZE size = { s.w, s.h };
++                RenderFrame((DWORD*)bits, s, m, border, *st.color, dpi, st.shadow);
++                POINT dst = { left, top }, src = { 0, 0 };
++                SIZE size = { width, height };
 +                BLENDFUNCTION blend = { AC_SRC_OVER, 0, alpha, AC_SRC_ALPHA };
 +                if (UpdateLayeredWindow(st.rim, screen, &dst, &size, mem, &src, 0, &blend, ULW_ALPHA))
 +                {
-+                    st.rimW = s.w; st.rimH = s.h; st.rimBorder = border;
++                    st.rimW = s.w; st.rimH = s.h; st.rimDpi = dpi;
 +                    st.rimColor = *st.color; st.rimAlpha = alpha;
 +                }
 +                SelectObject(mem, old);
@@ -1497,7 +1697,7 @@ index 0000000..e17adbf
 +            DeleteDC(mem);
 +            ReleaseDC(NULL, screen);
 +        }
-+        SetWindowPos(st.rim, NULL, rc.left, rc.top, 0, 0,
++        SetWindowPos(st.rim, NULL, left, top, 0, 0,
 +            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
 +    }
 +
@@ -1551,11 +1751,15 @@ index 0000000..e17adbf
 +        return result;
 +    }
 +
-+    // radius: logical pixels (0 = square window). exponent10: 40 means 4.0.
-+    inline void Attach(HWND w, const COLORREF* color, int radius, int exponent10)
++    // radius: logical pixels (0 = square). exponent10: 40 means 4.0.
++    // shadow: strength in percent (0 = none, 100 = normal).
++    inline void Attach(HWND w, const COLORREF* color, int radius, int exponent10, int shadow)
 +    {
-+        if (radius <= 0)
++        if (radius <= 0 && shadow <= 0)
 +            return;
++        if (radius < 0) radius = 0;
++        if (shadow < 0) shadow = 0;
++        if (shadow > 250) shadow = 250;
 +        if (radius > 200) radius = 200;
 +        if (exponent10 < 20) exponent10 = 20;
 +        if (exponent10 > 100) exponent10 = 100;
@@ -1571,6 +1775,7 @@ index 0000000..e17adbf
 +        st->color = color;
 +        st->radius = radius;
 +        st->exponent10 = exponent10;
++        st->shadow = shadow;
 +        st->rim = CreateWindowExW(
 +            WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
 +            className, L"", WS_POPUP, 0, 0, 0, 0, w, NULL, wc.hInstance, NULL);
