@@ -1,5 +1,609 @@
+diff --git a/src/ClipTrim.h b/src/ClipTrim.h
+new file mode 100644
+index 0000000..1e42d7b
+--- /dev/null
++++ b/src/ClipTrim.h
+@@ -0,0 +1,556 @@
++// ClipTrim.h - trims leading/trailing white space of COPIED TEXT, in place on
++// the Windows clipboard, so that Ctrl+V pastes the trimmed text too.
++//
++// Pure Win32 + STL, header-only.
++//
++// Safety rules:
++//  * Files, images, spreadsheet cells and drawing objects are never touched.
++//  * Nothing is touched unless the plain text really starts or ends with space.
++//  * Plain text, HTML and RTF are trimmed together, so formatting is kept.
++//    If any of them cannot be parsed, the whole clipboard is left as it was.
++#pragma once
++
++#include <windows.h>
++#include <string>
++#include <vector>
++#include <stdlib.h>
++#include <string.h>
++#include <ctype.h>
++
++namespace ClipTrim
++{
++    const size_t MAX_CHARS = 4 * 1000 * 1000;   // bigger clips are left alone
++
++    inline bool IsSpace(unsigned long c)
++    {
++        return c == 32 || (c >= 9 && c <= 13) || c == 0x00A0 || c == 0x1680 ||
++               (c >= 0x2000 && c <= 0x200A) || c == 0x2028 || c == 0x2029 ||
++               c == 0x202F || c == 0x205F || c == 0x3000;
++    }
++
++    inline std::wstring TrimText(const std::wstring& s)
++    {
++        size_t a = 0, b = s.size();
++        while (a < b && IsSpace(s[a])) ++a;
++        while (b > a && IsSpace(s[b - 1])) --b;
++        return s.substr(a, b - a);
++    }
++
++    // ----------------------------------------------------------- rich formats
++    // HTML and RTF are cut into "atoms"; only white-space atoms that come
++    // before the first or after the last visible content are removed.
++
++    enum Kind { SPACE_ATOM, TEXT_ATOM };
++    struct Atom { size_t pos; size_t len; Kind kind; };
++
++    // Returns the indexes of the atoms to remove, last one first.
++    inline std::vector<size_t> EdgeSpaces(const std::vector<Atom>& atoms)
++    {
++        size_t first = atoms.size(), last = 0;
++        for (size_t i = 0; i < atoms.size(); ++i)
++            if (atoms[i].kind == TEXT_ATOM)
++            {
++                if (first == atoms.size()) first = i;
++                last = i;
++            }
++
++        std::vector<size_t> out;
++        if (first == atoms.size())
++            return out;                 // no visible content: change nothing
++        for (size_t i = atoms.size(); i-- > 0;)
++            if (atoms[i].kind == SPACE_ATOM && (i < first || i > last))
++                out.push_back(i);
++        return out;
++    }
++
++    // ---- HTML (CF_HTML, UTF-8)
++
++    inline bool StartsWithNoCase(const std::string& s, size_t pos, const char* word)
++    {
++        const size_t n = strlen(word);
++        return pos + n <= s.size() && _strnicmp(s.c_str() + pos, word, n) == 0;
++    }
++
++    // Length of a white-space character or entity at pos, or 0.
++    inline size_t HtmlSpaceAt(const std::string& s, size_t pos)
++    {
++        const unsigned char c = (unsigned char)s[pos];
++        if (c == 32 || (c >= 9 && c <= 13))
++            return 1;
++        if (c == 0xC2 && pos + 1 < s.size() && (unsigned char)s[pos + 1] == 0xA0)
++            return 2;                                       // U+00A0
++        if ((c == 0xE2 || c == 0xE3) && pos + 2 < s.size())
++        {
++            const unsigned long u = ((c & 0x0F) << 12) |
++                (((unsigned char)s[pos + 1] & 0x3F) << 6) | ((unsigned char)s[pos + 2] & 0x3F);
++            return IsSpace(u) ? 3 : 0;
++        }
++        if (c == '&')
++        {
++            static const char* const names[] = { "&nbsp;", "&ensp;", "&emsp;", "&thinsp;", "&Tab;", "&NewLine;" };
++            for (const char* name : names)
++                if (s.compare(pos, strlen(name), name) == 0)
++                    return strlen(name);
++            if (pos + 3 < s.size() && s[pos + 1] == '#')
++            {
++                const bool hex = (s[pos + 2] == 'x' || s[pos + 2] == 'X');
++                char* end = NULL;
++                const unsigned long u = strtoul(s.c_str() + pos + (hex ? 3 : 2), &end, hex ? 16 : 10);
++                if (end && *end == ';' && IsSpace(u))
++                    return (size_t)(end - (s.c_str() + pos)) + 1;
++            }
++        }
++        return 0;
++    }
++
++    inline std::vector<Atom> HtmlAtoms(const std::string& s)
++    {
++        std::vector<Atom> atoms;
++        size_t i = 0;
++        while (i < s.size())
++        {
++            if (s.compare(i, 4, "<!--") == 0)
++            {
++                const size_t end = s.find("-->", i + 4);
++                i = (end == std::string::npos) ? s.size() : end + 3;
++            }
++            else if (s[i] == '<' && i + 1 < s.size() &&
++                     (isalpha((unsigned char)s[i + 1]) || s[i + 1] == '/' || s[i + 1] == '!' || s[i + 1] == '?'))
++            {
++                // Find the closing '>' while skipping quoted attribute values.
++                size_t j = i + 1;
++                char quote = 0;
++                for (; j < s.size(); ++j)
++                {
++                    if (quote) { if (s[j] == quote) quote = 0; }
++                    else if (s[j] == '"' || s[j] == '\'') quote = s[j];
++                    else if (s[j] == '>') break;
++                }
++                const size_t next = (j < s.size()) ? j + 1 : s.size();
++
++                size_t k = i + 1;
++                std::string name;
++                while (k < next && isalnum((unsigned char)s[k]))
++                    name.push_back((char)tolower((unsigned char)s[k++]));
++
++                if (name == "br")
++                    atoms.push_back(Atom{ i, next - i, SPACE_ATOM });
++                else if (name == "img" || name == "table" || name == "hr" || name == "input" ||
++                         name == "video" || name == "audio" || name == "iframe" || name == "object" ||
++                         name == "svg" || name == "canvas" || name == "select" ||
++                         name == "textarea" || name == "button" || name == "math")
++                    atoms.push_back(Atom{ i, next - i, TEXT_ATOM });
++
++                i = next;
++                // The body of these elements is not visible text.
++                if (name == "style" || name == "script" || name == "xml")
++                {
++                    const std::string closing = "</" + name;
++                    while (i < s.size() && !StartsWithNoCase(s, i, closing.c_str()))
++                        ++i;
++                }
++            }
++            else
++            {
++                const size_t n = HtmlSpaceAt(s, i);
++                if (n)
++                {
++                    atoms.push_back(Atom{ i, n, SPACE_ATOM });
++                    i += n;
++                }
++                else
++                {
++                    atoms.push_back(Atom{ i, 1, TEXT_ATOM });
++                    ++i;
++                }
++            }
++        }
++        return atoms;
++    }
++
++    // Value of a "Name:123" line of the CF_HTML header, or -1.
++    inline long HeaderNumber(const std::string& s, const char* name)
++    {
++        const size_t p = s.find(name);
++        return (p == std::string::npos) ? -1 : strtol(s.c_str() + p + strlen(name), NULL, 10);
++    }
++
++    // Trims the fragment of a CF_HTML block and rebuilds its byte offsets.
++    // Returns false if the block cannot be understood.
++    inline bool TrimHtml(std::string& cf)
++    {
++        const char* const startMark = "<!--StartFragment-->";
++        const char* const endMark = "<!--EndFragment-->";
++
++        const long htmlStartNo = HeaderNumber(cf, "StartHTML:");
++        const long htmlEndNo = HeaderNumber(cf, "EndHTML:");
++        long fragStart = HeaderNumber(cf, "StartFragment:");
++        long fragEnd = HeaderNumber(cf, "EndFragment:");
++        const size_t m1 = cf.find(startMark);
++        const size_t m2 = cf.rfind(endMark);
++        if (m1 != std::string::npos && m2 != std::string::npos && m2 >= m1 + strlen(startMark))
++        {
++            fragStart = (long)(m1 + strlen(startMark));
++            fragEnd = (long)m2;
++        }
++        if (fragStart < 0 || fragEnd < fragStart || (size_t)fragEnd > cf.size())
++            return false;
++
++        size_t htmlStart = (htmlStartNo >= 0) ? (size_t)htmlStartNo : cf.find('<');
++        size_t htmlEnd = (htmlEndNo >= 0 && (size_t)htmlEndNo <= cf.size()) ? (size_t)htmlEndNo : cf.size();
++        if (htmlStart == std::string::npos || htmlStart > (size_t)fragStart || htmlEnd < (size_t)fragEnd)
++            return false;
++
++        std::string fragment = cf.substr(fragStart, fragEnd - fragStart);
++        const std::vector<Atom> atoms = HtmlAtoms(fragment);
++        for (size_t i : EdgeSpaces(atoms))          // from the end, so positions stay valid
++            fragment.erase(atoms[i].pos, atoms[i].len);
++
++        const std::string prefix = cf.substr(htmlStart, fragStart - htmlStart);
++        const std::string suffix = cf.substr(fragEnd, htmlEnd - fragEnd);
++
++        std::string source;
++        const size_t src = cf.find("SourceURL:");
++        if (src != std::string::npos && src < htmlStart)
++        {
++            const size_t eol = cf.find_first_of("\r\n", src);
++            source = cf.substr(src, eol - src) + "\r\n";
++        }
++
++        const char* const format =
++            "Version:0.9\r\nStartHTML:%010u\r\nEndHTML:%010u\r\nStartFragment:%010u\r\nEndFragment:%010u\r\n";
++        char header[160];
++        const int fixedLen = wsprintfA(header, format, 0u, 0u, 0u, 0u);
++        const unsigned h = (unsigned)(fixedLen + source.size());
++        const unsigned fs = h + (unsigned)prefix.size();
++        const unsigned fe = fs + (unsigned)fragment.size();
++        wsprintfA(header, format, h, fe + (unsigned)suffix.size(), fs, fe);
++
++        cf = header + source + prefix + fragment + suffix;
++        return true;
++    }
++
++    // ---- RTF
++
++    // Destinations whose text is not part of the document body.
++    inline bool IsHiddenDestination(const std::string& w)
++    {
++        static const char* const names[] = {
++            "fonttbl", "colortbl", "stylesheet", "info", "listtable", "listoverridetable",
++            "rsidtbl", "generator", "themedata", "colorschememapping", "latentstyles",
++            "datastore", "xmlnstbl", "pgdsctbl", "revtbl", "filetbl", "header", "headerl",
++            "headerr", "headerf", "footer", "footerl", "footerr", "footerf", "footnote",
++            "annotation", "fldinst", "datafield", "formfield", "xe", "tc", "bkmkstart", "bkmkend" };
++        for (const char* n : names)
++            if (w == n)
++                return true;
++        return false;
++    }
++
++    // Returns false for RTF this simple reader should not edit.
++    inline bool RtfAtoms(const std::string& s, std::vector<Atom>& atoms)
++    {
++        struct State { bool hidden; int uc; };
++        std::vector<State> stack(1, State{ false, 1 });
++        bool groupStart = false;
++        size_t i = 0;
++
++        auto hexValue = [](char c) -> int {
++            if (c >= '0' && c <= '9') return c - '0';
++            if (c >= 'a' && c <= 'f') return c - 'a' + 10;
++            if (c >= 'A' && c <= 'F') return c - 'A' + 10;
++            return -1;
++        };
++        auto add = [&](size_t pos, size_t len, Kind kind) {
++            if (!stack.back().hidden)
++                atoms.push_back(Atom{ pos, len, kind });
++        };
++        // Length of one "character" after \uN, which must go together with it.
++        auto fallbackLen = [&](size_t p) -> size_t {
++            if (p >= s.size() || s[p] == '{' || s[p] == '}') return 0;
++            if (s[p] != '\\') return 1;
++            if (p + 1 >= s.size()) return 1;
++            if (s[p + 1] == '\'') return 4;
++            if (!isalpha((unsigned char)s[p + 1])) return 2;
++            size_t q = p + 1;
++            while (q < s.size() && isalpha((unsigned char)s[q])) ++q;
++            if (q < s.size() && s[q] == '-') ++q;
++            while (q < s.size() && isdigit((unsigned char)s[q])) ++q;
++            if (q < s.size() && s[q] == ' ') ++q;
++            return q - p;
++        };
++
++        while (i < s.size())
++        {
++            const char c = s[i];
++            if (c == '{')
++            {
++                stack.push_back(stack.back());
++                groupStart = true;
++                ++i;
++                continue;
++            }
++            if (c == '}')
++            {
++                if (stack.size() <= 1) return false;
++                stack.pop_back();
++                groupStart = false;
++                if (stack.size() == 1) return true;     // end of the document
++                ++i;
++                continue;
++            }
++            if (c == '\r' || c == '\n') { ++i; continue; }
++            if (c != '\\')
++            {
++                add(i, 1, (c == ' ' || c == '\t') ? SPACE_ATOM : TEXT_ATOM);
++                groupStart = false;
++                ++i;
++                continue;
++            }
++
++            if (i + 1 >= s.size()) return false;
++            const char d = s[i + 1];
++            if (isalpha((unsigned char)d))
++            {
++                size_t j = i + 1;
++                while (j < s.size() && isalpha((unsigned char)s[j])) ++j;
++                const std::string word = s.substr(i + 1, j - i - 1);
++                bool hasNumber = false;
++                long number = 0;
++                if (j < s.size() && (s[j] == '-' || isdigit((unsigned char)s[j])))
++                {
++                    char* end = NULL;
++                    number = strtol(s.c_str() + j, &end, 10);
++                    j = (size_t)(end - s.c_str());
++                    hasNumber = true;
++                }
++                if (j < s.size() && s[j] == ' ') ++j;       // delimiter belongs to the word
++
++                if (word == "bin")
++                    return false;
++                if (word == "pict" || word == "object" || word == "shp" || word == "shppict" ||
++                    word == "pntext" || word == "listtext")
++                {
++                    // Pictures and list bullets are visible content.
++                    atoms.push_back(Atom{ i, 0, TEXT_ATOM });
++                    stack.back().hidden = true;
++                }
++                else if (groupStart && IsHiddenDestination(word))
++                    stack.back().hidden = true;
++                else if (word == "uc" && hasNumber)
++                    stack.back().uc = (number < 0) ? 0 : (int)number;
++                else if (word == "u" && hasNumber)
++                {
++                    for (int k = 0; k < stack.back().uc; ++k)
++                        j += fallbackLen(j);
++                    add(i, j - i, IsSpace((unsigned long)(number & 0xFFFF)) ? SPACE_ATOM : TEXT_ATOM);
++                }
++                else if (word == "par" || word == "line" || word == "tab" ||
++                         word == "emspace" || word == "enspace" || word == "qmspace")
++                    add(i, j - i, SPACE_ATOM);
++                else if (word == "cell" || word == "row" || word == "nestcell" || word == "nestrow" ||
++                         word == "trowd" || word == "page" || word == "sect" || word == "bullet" ||
++                         word == "emdash" || word == "endash" || word == "lquote" ||
++                         word == "rquote" || word == "ldblquote" || word == "rdblquote" ||
++                         word == "chdate" || word == "chtime" || word == "chpgn")
++                    add(i, 0, TEXT_ATOM);
++                groupStart = false;
++                i = j;
++                continue;
++            }
++
++            if (d == '*')
++            {
++                stack.back().hidden = true;     // "ignorable destination"
++                i += 2;
++                continue;                       // keep groupStart
++            }
++            if (d == '\'')
++            {
++                if (i + 3 >= s.size()) return false;
++                const int hi = hexValue(s[i + 2]), lo = hexValue(s[i + 3]);
++                if (hi < 0 || lo < 0) return false;
++                const int code = hi * 16 + lo;
++                add(i, 4, (code == 0xA0 || code == 0x20) ? SPACE_ATOM : TEXT_ATOM);
++                i += 4;
++            }
++            else
++            {
++                if (d == '~' || d == '\r' || d == '\n' || d == '\t')
++                    add(i, 2, SPACE_ATOM);
++                else if (d == '{' || d == '}' || d == '\\' || d == '_' || d == '-')
++                    add(i, 2, TEXT_ATOM);
++                i += 2;
++            }
++            groupStart = false;
++        }
++        return false;                           // unbalanced braces
++    }
++
++    inline bool TrimRtf(std::string& rtf)
++    {
++        if (rtf.compare(0, 5, "{\\rtf") != 0)
++            return false;
++        std::vector<Atom> atoms;
++        if (!RtfAtoms(rtf, atoms))
++            return false;
++        // An empty group replaces each removed token: it is invisible, and it
++        // still ends a preceding control word ("\b\tab x" must not become "\bx").
++        for (size_t i : EdgeSpaces(atoms))
++            rtf.replace(atoms[i].pos, atoms[i].len, "{}");
++        return true;
++    }
++
++    // ------------------------------------------------------------- exclusions
++
++    // list: program names separated by ; , or |   e.g. "winword.exe;code.exe"
++    inline bool IsListed(const wchar_t* app, const wchar_t* list)
++    {
++        if (app == NULL || *app == 0 || list == NULL)
++            return false;
++        const wchar_t* p = list;
++        while (*p)
++        {
++            const size_t n = wcscspn(p, L";,|");
++            size_t a = 0, b = n;
++            while (a < b && p[a] == L' ') ++a;
++            while (b > a && p[b - 1] == L' ') --b;
++            if (b - a == wcslen(app) && _wcsnicmp(p + a, app, b - a) == 0)
++                return true;
++            p += n;
++            if (*p) ++p;
++        }
++        return false;
++    }
++
++    // -------------------------------------------------------------- clipboard
++
++    inline bool CopyBytes(UINT format, std::string& out)
++    {
++        HANDLE h = GetClipboardData(format);
++        if (!h) return false;
++        const char* p = (const char*)GlobalLock(h);
++        if (!p) return false;
++        const size_t size = GlobalSize(h);
++        const bool ok = size <= MAX_CHARS * 4;
++        if (ok)
++        {
++            size_t n = 0;
++            while (n < size && p[n]) ++n;
++            out.assign(p, n);
++        }
++        GlobalUnlock(h);
++        return ok;
++    }
++
++    inline void PutBytes(UINT format, const void* data, size_t size)
++    {
++        HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE, size);
++        if (!h) return;
++        void* p = GlobalLock(h);
++        if (!p) { GlobalFree(h); return; }
++        memcpy(p, data, size);
++        GlobalUnlock(h);
++        if (!SetClipboardData(format, h))
++            GlobalFree(h);
++    }
++
++    // True if the clipboard holds anything that must never be rewritten.
++    inline bool HoldsProtectedContent()
++    {
++        if (IsClipboardFormatAvailable(CF_HDROP) || IsClipboardFormatAvailable(CF_BITMAP) ||
++            IsClipboardFormatAvailable(CF_DIB) || IsClipboardFormatAvailable(CF_DIBV5))
++            return true;
++        static const wchar_t* const names[] = {
++            L"FileGroupDescriptorW", L"FileGroupDescriptor", L"Shell IDList Array",
++            L"Biff8", L"XML Spreadsheet", L"Art::GVML ClipFormat",
++            L"CanIncludeInClipboardHistory", L"ExcludeClipboardContentFromMonitorProcessing",
++            L"Clipboard Viewer Ignore" };
++        for (const wchar_t* name : names)
++            if (IsClipboardFormatAvailable(RegisterClipboardFormatW(name)))
++                return true;
++        return false;
++    }
++
++    // Clipboard format that marks content written by TrimClipboard().
++    inline UINT Marker()
++    {
++        static const UINT format = RegisterClipboardFormatW(L"Ditto Trimmed");
++        return format;
++    }
++
++    // Rewrites the clipboard with trimmed text. 'marker' is added to the new
++    // content so the caller can recognise its own change. Returns true only if
++    // the clipboard was rewritten.
++    inline bool TrimClipboard(HWND owner, UINT marker, const wchar_t* sourceApp, const wchar_t* excludedApps)
++    {
++        if (IsListed(sourceApp, excludedApps) || IsClipboardFormatAvailable(marker) ||
++            !IsClipboardFormatAvailable(CF_UNICODETEXT))
++            return false;
++
++        bool open = false;
++        for (int attempt = 0; attempt < 10 && !open; ++attempt)
++        {
++            open = OpenClipboard(owner) != FALSE;
++            if (!open) Sleep(10);
++        }
++        if (!open)
++            return false;
++
++        const UINT htmlFormat = RegisterClipboardFormatW(L"HTML Format");
++        const UINT rtfFormat = RegisterClipboardFormatW(L"Rich Text Format");
++        bool rewritten = false;
++
++        do
++        {
++            if (HoldsProtectedContent())
++                break;
++
++            HANDLE handle = GetClipboardData(CF_UNICODETEXT);
++            const wchar_t* data = handle ? (const wchar_t*)GlobalLock(handle) : NULL;
++            if (!data)
++                break;
++            const size_t capacity = GlobalSize(handle) / sizeof(wchar_t);
++            size_t length = 0;
++            while (length < capacity && data[length]) ++length;
++            const std::wstring text(data, (length <= MAX_CHARS) ? length : 0);
++            GlobalUnlock(handle);
++
++            const std::wstring trimmed = TrimText(text);
++            if (trimmed.empty() || trimmed.size() == text.size())
++                break;
++
++            // Read and trim everything BEFORE emptying the clipboard.
++            std::string html, rtf, locale;
++            const bool hasHtml = IsClipboardFormatAvailable(htmlFormat) != FALSE;
++            const bool hasRtf = IsClipboardFormatAvailable(rtfFormat) != FALSE;
++            if (hasHtml && (!CopyBytes(htmlFormat, html) || !TrimHtml(html)))
++                break;
++            if (hasRtf && (!CopyBytes(rtfFormat, rtf) || !TrimRtf(rtf)))
++                break;
++            if (HANDLE h = GetClipboardData(CF_LOCALE))
++            {
++                if (const char* p = (const char*)GlobalLock(h))
++                {
++                    locale.assign(p, sizeof(LCID));
++                    GlobalUnlock(h);
++                }
++            }
++
++            if (!EmptyClipboard())
++                break;
++            PutBytes(marker, "1", 2);
++            PutBytes(CF_UNICODETEXT, trimmed.c_str(), (trimmed.size() + 1) * sizeof(wchar_t));
++            if (!locale.empty())
++                PutBytes(CF_LOCALE, locale.data(), locale.size());
++            if (hasHtml)
++                PutBytes(htmlFormat, html.c_str(), html.size() + 1);
++            if (hasRtf)
++                PutBytes(rtfFormat, rtf.c_str(), rtf.size() + 1);
++            rewritten = true;
++        } while (false);
++
++        CloseClipboard();
++        return rewritten;
++    }
++}
+diff --git a/src/ClipboardViewer.cpp b/src/ClipboardViewer.cpp
+index 577fbff..844022f 100644
+--- a/src/ClipboardViewer.cpp
++++ b/src/ClipboardViewer.cpp
+@@ -4,6 +4,7 @@
+ #include "stdafx.h"
+ #include "cp_main.h"
+ #include "ClipboardViewer.h"
++#include "ClipTrim.h"	// trims copied text on the clipboard itself
+ #include "Misc.h"
+ #include "..\Shared\Tokenizer.h"
+ #include "WildCardMatch.h"
+@@ -254,6 +255,12 @@ bool CClipboardViewer::GetIgnoreClipboardChange()
+ 		return true;
+ 	}
+ 
++	// Our own trimmed rewrite: that clip was already saved.
++	if (::IsClipboardFormatAvailable(ClipTrim::Marker()))
++	{
++		return true;
++	}
++
+ 	if (CGetSetOptions::m_enforceClipboardIgnoreFormats == false)
+ 	{
+ 		return false;
+@@ -418,6 +425,16 @@ void CClipboardViewer::OnTimer(UINT_PTR nIDEvent)
+ 				{
+ 					Log(StrF(_T("OnDrawClipboard::OnTimer %d"), dwNow));
+ 
++					// Trim BEFORE Ditto reads the clip. The rewrite raises a new
++					// notification, which the marker makes us ignore, so the clip is
++					// saved once, here, with its real source application.
++					// Word is excluded by default to keep its formatting intact.
++					if (CGetSetOptions::GetProfileLong(_T("TrimCopiedText"), 1) != 0)
++					{
++						CString excluded = CGetSetOptions::GetProfileString(_T("TrimExcludeApps"), _T("winword.exe"));
++						ClipTrim::TrimClipboard(m_hWnd, ClipTrim::Marker(), m_activeWindow, excluded);
++					}
++
+ 					m_pHandler->OnClipboardChange(m_activeWindow, m_activeWindowTitle);
+ 
+ 					m_dwLastCopy = dwNow;
 diff --git a/src/QListCtrl.cpp b/src/QListCtrl.cpp
-index 3c9cf30..a438fbb 100644
+index 3c9cf30..3491dae 100644
 --- a/src/QListCtrl.cpp
 +++ b/src/QListCtrl.cpp
 @@ -10,6 +10,7 @@
@@ -22,7 +626,19 @@ index 3c9cf30..a438fbb 100644
  END_MESSAGE_MAP()
  
  /////////////////////////////////////////////////////////////////////////////
-@@ -588,12 +591,41 @@ void CQListCtrl::OnCustomdrawList(NMHDR* pNMHDR, LRESULT* pResult)
+@@ -554,6 +557,11 @@ void CQListCtrl::OnCustomdrawList(NMHDR* pNMHDR, LRESULT* pResult)
+ 
+ 		DrawBitMap(nItem, rcText, pDC, csText);
+ 
++		// A screenshot's "description" is just the format name: show only the
++		// thumbnail. Done at draw time, so older clips are covered too.
++		if (CGetSetOptions::m_bDrawThumbnail && CString(csText).Trim() == _T("CF_DIB"))
++			csText.Empty();
++
+ 		// draw the symbol box
+ 		if (strSymbols.GetLength() > 0)
+ 		{
+@@ -588,12 +596,41 @@ void CQListCtrl::OnCustomdrawList(NMHDR* pNMHDR, LRESULT* pResult)
  			}
  		}
  
@@ -67,10 +683,17 @@ index 3c9cf30..a438fbb 100644
  			{
  				DrawHTML(pDC->m_hDC, csText, csText.GetLength(), rcText, DT_VCENTER | DT_EXPANDTABS | DT_NOPREFIX);
  			}
-@@ -1264,6 +1296,17 @@ BOOL CQListCtrl::OnToolTipText(UINT id, NMHDR* pNMHDR, LRESULT* pResult)
+@@ -1264,6 +1301,24 @@ BOOL CQListCtrl::OnToolTipText(UINT id, NMHDR* pNMHDR, LRESULT* pResult)
  	//Replace the tabs with spaces, the tooltip didn't like the \t s
  	strTipText.Replace(_T("\t"), _T("  "));
  
++	// No "CF_DIB" heading in the tooltip of an image either.
++	if (strTipText.Left(6) == _T("CF_DIB"))
++	{
++		strTipText = strTipText.Mid(6);
++		strTipText.TrimLeft(_T("\r\n"));
++	}
++
 +	// Right-to-left tooltip for Hebrew clips. The direction is decided by the
 +	// clip text only: the English details appended below it must not count.
 +	int detailsStart = strTipText.Find(_T("\r\nDatabase ID: "));
@@ -85,7 +708,7 @@ index 3c9cf30..a438fbb 100644
  	int nLength = strTipText.GetLength() + 2;
  
  #ifndef _UNICODE
-@@ -1314,6 +1357,15 @@ BOOL CQListCtrl::OnToolTipText(UINT id, NMHDR* pNMHDR, LRESULT* pResult)
+@@ -1314,6 +1369,15 @@ BOOL CQListCtrl::OnToolTipText(UINT id, NMHDR* pNMHDR, LRESULT* pResult)
  	return TRUE;    // message was handled
  }
  
@@ -101,7 +724,7 @@ index 3c9cf30..a438fbb 100644
  INT_PTR CQListCtrl::OnToolHitTest(CPoint point, TOOLINFO* pTI) const
  {
  	CRect rect;
-@@ -1862,6 +1914,9 @@ CClipFormatQListCtrl* CQListCtrl::GetItem_CF_RTF_ClipFormat(int nItem)
+@@ -1862,6 +1926,9 @@ CClipFormatQListCtrl* CQListCtrl::GetItem_CF_RTF_ClipFormat(int nItem)
  void CQListCtrl::OnHScroll(UINT nSBCode, UINT nPos, CScrollBar* pScrollBar)
  {
  	CListCtrl::OnHScroll(nSBCode, nPos, pScrollBar);
@@ -111,7 +734,7 @@ index 3c9cf30..a438fbb 100644
  }
  
  void CQListCtrl::DestroyAndCreateAccelerator(BOOL bCreate, CppSQLite3DB& db)
-@@ -2331,4 +2386,13 @@ void CQListCtrl::OnMouseHWheel(UINT nFlags, short zDelta, CPoint pt)
+@@ -2331,4 +2398,13 @@ void CQListCtrl::OnMouseHWheel(UINT nFlags, short zDelta, CPoint pt)
  	}
  
  	//CListCtrl::OnMouseHWheel(nFlags, zDelta, pt);
@@ -141,10 +764,42 @@ index 01ef076..8871d03 100644
  
  /////////////////////////////////////////////////////////////////////////////
 diff --git a/src/QPasteWnd.cpp b/src/QPasteWnd.cpp
-index 08fedfc..019dc8e 100644
+index 08fedfc..d25cd74 100644
 --- a/src/QPasteWnd.cpp
 +++ b/src/QPasteWnd.cpp
-@@ -741,6 +741,8 @@ void CQPasteWnd::MoveControls()
+@@ -4,6 +4,10 @@
+ #include "stdafx.h"
+ #include "..\Shared\Tokenizer.h"
+ #include ".\qpastewnd.h"
++#include "Squircle.h"	// smooth superellipse corners
++
++// Right-click menu toggle; outside all resource and dynamic command ranges.
++#define ID_TRIM_COPIED_TEXT 0xBE00
+ #include "ActionEnums.h"
+ #include "CF_TextAggregator.h"
+ #include "CF_UnicodeTextAggregator.h"
+@@ -101,6 +105,7 @@ BEGIN_MESSAGE_MAP(CQPasteWnd, CWndEx)
+ 	ON_WM_SETFOCUS()
+ 	ON_WM_KILLFOCUS()
+ 	ON_WM_ACTIVATE()
++	ON_COMMAND(ID_TRIM_COPIED_TEXT, OnTrimCopiedText)
+ 	ON_COMMAND(ID_MENU_LINESPERROW_1, OnMenuLinesperrow1)
+ 	ON_COMMAND(ID_MENU_LINESPERROW_2, OnMenuLinesperrow2)
+ 	ON_COMMAND(ID_MENU_LINESPERROW_3, OnMenuLinesperrow3)
+@@ -525,6 +530,12 @@ int CQPasteWnd::OnCreate(LPCREATESTRUCT lpCreateStruct)
+ 
+ 	InvalidateNc();
+ 
++	// Superellipse corners with a 2px anti-aliased border. Radius and exponent
++	// come from the registry (or Ditto.Settings); radius 0 turns them off.
++	Squircle::Attach(m_hWnd, &m_DittoWindow.m_border,
++		CGetSetOptions::GetProfileLong(_T("CornerRadius"), 22),
++		CGetSetOptions::GetProfileLong(_T("CornerExponent"), 40));
++
+ 	return 0;
+ }
+ 
+@@ -741,6 +752,8 @@ void CQPasteWnd::MoveControls()
  		m_noSearchResultsStatic.ShowWindow(SW_HIDE);
  
  		m_lstHeader.MoveWindow(0, topOfListBox, cx + extraSize, cy - listBoxBottomOffset - topOfListBox + extraSize + 1);
@@ -153,6 +808,41 @@ index 08fedfc..019dc8e 100644
  		
  		// Update modern scrollbar position and visibility (only if enabled)
  		if (CGetSetOptions::m_useModernScrollBar)
+@@ -1738,10 +1751,22 @@ void CQPasteWnd::ShowRightClickMenu()
+ 			cmSubMenu->CheckMenuItem(ID_MENU_SHOWSTARREDCLIPS, MF_CHECKED);
+ 		}
+ 
++		// "Trim spaces from copied text" (Hebrew), checked while active.
++		const bool trim = CGetSetOptions::GetProfileLong(_T("TrimCopiedText"), 1) != 0;
++		cmSubMenu->AppendMenu(MF_SEPARATOR);
++		cmSubMenu->AppendMenu(MF_STRING | (trim ? MF_CHECKED : MF_UNCHECKED), ID_TRIM_COPIED_TEXT,
++			L"\u05E7\u05D9\u05E6\u05D5\u05E5 \u05E8\u05D5\u05D5\u05D7\u05D9\u05DD \u05D1\u05D4\u05E2\u05EA\u05E7\u05D4");
++
+ 		cmSubMenu->TrackPopupMenu(TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RIGHTBUTTON, pp.x, pp.y, this, NULL);
+ 	}
+ }
+ 
++void CQPasteWnd::OnTrimCopiedText()
++{
++	const bool trim = CGetSetOptions::GetProfileLong(_T("TrimCopiedText"), 1) != 0;
++	CGetSetOptions::SetProfileLong(_T("TrimCopiedText"), trim ? 0 : 1);
++}
++
+ void CQPasteWnd::AddShowStarredClipsMenuItem(CMenu* pMenu)
+ {
+ 	if (pMenu == NULL ||
+diff --git a/src/QPasteWnd.h b/src/QPasteWnd.h
+index 2a42b5e..0878861 100644
+--- a/src/QPasteWnd.h
++++ b/src/QPasteWnd.h
+@@ -356,6 +356,7 @@ protected:
+     afx_msg void OnSetFocus(CWnd *pOldWnd);
+ 	afx_msg void OnKillFocus(CWnd *pOldWnd);
+     afx_msg void OnActivate(UINT nState, CWnd *pWndOther, BOOL bMinimized);
++    afx_msg void OnTrimCopiedText();
+     afx_msg void OnMenuLinesperrow1();
+     afx_msg void OnMenuLinesperrow2();
+     afx_msg void OnMenuLinesperrow3();
 diff --git a/src/RtlText.h b/src/RtlText.h
 new file mode 100644
 index 0000000..78cedb7
@@ -572,6 +1262,326 @@ index 0000000..78cedb7
 +            }
 +        }
 +        return Detect(text.c_str(), (int)text.size()) == DIR_RTL;
++    }
++}
+diff --git a/src/Squircle.h b/src/Squircle.h
+new file mode 100644
+index 0000000..e17adbf
+--- /dev/null
++++ b/src/Squircle.h
+@@ -0,0 +1,314 @@
++// Squircle.h - superellipse ("squircle") corners with a smooth border for a
++// popup window. Pure Win32, header-only: Squircle::Attach() and nothing else.
++//
++// How it works
++//   A window region can only cut whole pixels, so it cannot be smooth by
++//   itself. Two layers are used:
++//    1. the window is clipped by a superellipse region and paints a curved
++//       border itself;
++//    2. a click-through, per-pixel-alpha "rim" window, owned by the window,
++//       draws the anti-aliased border ring over that hard edge.
++//   A second window could trail behind while being dragged, so the rim is
++//   hidden on the first WM_MOVING / WM_SIZING and shown again when the move
++//   ends. Nothing can lag, only the smoothing pauses during the drag.
++#pragma once
++
++#include <windows.h>
++#include <commctrl.h>
++#include <math.h>
++#include <vector>
++
++#ifdef _MSC_VER
++#pragma comment(lib, "comctl32.lib")
++#endif
++
++namespace Squircle
++{
++    struct Shape
++    {
++        int w, h;           // window size in pixels
++        double r;           // corner radius
++        double n;           // exponent: 2 = circle, 4 = squircle
++    };
++
++    // Is the point inside the shape shrunk by 'inset' pixels?
++    inline bool Inside(const Shape& s, double x, double y, double inset)
++    {
++        const double right = s.w - inset, bottom = s.h - inset;
++        if (x < inset || y < inset || x > right || y > bottom)
++            return false;
++        const double r = s.r - inset;
++        if (r <= 0)
++            return true;
++        const double cx = (x < inset + r) ? inset + r - x : (x > right - r ? x - (right - r) : 0);
++        const double cy = (y < inset + r) ? inset + r - y : (y > bottom - r ? y - (bottom - r) : 0);
++        if (cx <= 0 || cy <= 0)
++            return true;
++        return pow(cx / r, s.n) + pow(cy / r, s.n) <= 1.0;
++    }
++
++    inline HRGN MakeRegion(const Shape& s, int inset)
++    {
++        const double r = (s.r - inset > 0) ? s.r - inset : 0;
++        const int steps = (int)r + 8;
++        std::vector<POINT> pts;
++        pts.reserve(4 * (steps + 1));
++        // Corner centres, clockwise from top-left, with the quadrant signs.
++        const double cx[4] = { inset + r, s.w - inset - r, s.w - inset - r, inset + r };
++        const double cy[4] = { inset + r, inset + r, s.h - inset - r, s.h - inset - r };
++        const int sx[4] = { -1, 1, 1, -1 }, sy[4] = { -1, -1, 1, 1 };
++        for (int q = 0; q < 4; ++q)
++            for (int i = 0; i <= steps; ++i)
++            {
++                // Walk each quadrant in clockwise order.
++                const double t = (q % 2 == 0 ? i : steps - i) * 1.5707963267948966 / steps;
++                const double px = pow(fabs(cos(t)), 2.0 / s.n) * r;
++                const double py = pow(fabs(sin(t)), 2.0 / s.n) * r;
++                POINT p = { (LONG)floor(cx[q] + sx[q] * px + 0.5), (LONG)floor(cy[q] + sy[q] * py + 0.5) };
++                pts.push_back(p);
++            }
++        return CreatePolygonRgn(pts.data(), (int)pts.size(), WINDING);
++    }
++
++    // Anti-aliased ring of 'border' pixels as premultiplied BGRA.
++    inline void RenderRing(DWORD* bits, const Shape& s, int border, COLORREF color)
++    {
++        const int cr = GetRValue(color), cg = GetGValue(color), cb = GetBValue(color);
++        const int edge = (int)ceil(s.r) + 1;      // size of the curved corner area
++        for (int y = 0; y < s.h; ++y)
++        {
++            const bool cornerY = y < edge || y >= s.h - edge;
++            const bool bandY = y < border || y >= s.h - border;
++            for (int x = 0; x < s.w; ++x)
++            {
++                const bool cornerX = x < edge || x >= s.w - edge;
++                int alpha = 0;
++                if (cornerX && cornerY)
++                {
++                    int hits = 0;                 // 4 x 4 supersampling
++                    for (int j = 0; j < 4; ++j)
++                        for (int i = 0; i < 4; ++i)
++                        {
++                            const double px = x + (i + 0.5) / 4.0, py = y + (j + 0.5) / 4.0;
++                            if (Inside(s, px, py, 0) && !Inside(s, px, py, border))
++                                ++hits;
++                        }
++                    alpha = hits * 255 / 16;
++                }
++                else if (bandY || x < border || x >= s.w - border)
++                    alpha = 255;                  // straight edge
++                else if (!cornerY)
++                {
++                    x = s.w - border - 1;         // skip the empty middle
++                    continue;
++                }
++                if (alpha)
++                    bits[(size_t)y * s.w + x] = ((DWORD)alpha << 24) | ((cr * alpha / 255) << 16) |
++                                                ((cg * alpha / 255) << 8) | (cb * alpha / 255);
++            }
++        }
++    }
++
++    struct State
++    {
++        HWND rim;
++        const COLORREF* color;      // read live, the owner may change it
++        int radius, exponent10;     // logical pixels; exponent x 10
++        bool moving;
++        // what is currently applied, to avoid needless work
++        int rgnW, rgnH, rgnInset;
++        int rimW, rimH, rimBorder;
++        COLORREF rimColor;
++        BYTE rimAlpha;
++    };
++
++    inline int Dpi(HWND w)
++    {
++        typedef UINT(WINAPI* Fn)(HWND);
++        static Fn fn = (Fn)(void*)GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetDpiForWindow");
++        const UINT dpi = fn ? fn(w) : 0;
++        return dpi ? (int)dpi : 96;
++    }
++
++    inline int BorderPx(HWND w) { const int b = MulDiv(2, Dpi(w), 96); return b < 2 ? 2 : b; }
++
++    inline Shape ShapeOf(HWND w, const State& st)
++    {
++        RECT rc;
++        GetWindowRect(w, &rc);
++        Shape s = { rc.right - rc.left, rc.bottom - rc.top,
++                    (double)MulDiv(st.radius, Dpi(w), 96), st.exponent10 / 10.0 };
++        const int half = (s.w < s.h ? s.w : s.h) / 2;   // rolled-up window
++        if (s.r > half) s.r = half;
++        return s;
++    }
++
++    inline void ApplyRegion(HWND w, State& st)
++    {
++        const Shape s = ShapeOf(w, st);
++        // With the rim on top, the hard edge sits in the middle of the ring.
++        const int inset = st.moving ? 0 : BorderPx(w) / 2;
++        if (s.w == st.rgnW && s.h == st.rgnH && inset == st.rgnInset)
++            return;
++        st.rgnW = s.w; st.rgnH = s.h; st.rgnInset = inset;
++        SetWindowRgn(w, MakeRegion(s, inset), TRUE);    // the system owns the region
++    }
++
++    // The curved border painted by the window itself (visible while dragging).
++    inline void PaintBorder(HWND w, const State& st)
++    {
++        const Shape s = ShapeOf(w, st);
++        HRGN ring = MakeRegion(s, 0);
++        HRGN inner = MakeRegion(s, BorderPx(w));
++        CombineRgn(ring, ring, inner, RGN_DIFF);
++        HDC dc = GetWindowDC(w);
++        HBRUSH brush = CreateSolidBrush(*st.color);
++        FillRgn(dc, ring, brush);
++        DeleteObject(brush);
++        ReleaseDC(w, dc);
++        DeleteObject(inner);
++        DeleteObject(ring);
++    }
++
++    inline void UpdateRim(HWND w, State& st)
++    {
++        if (!st.rim)
++            return;
++        if (st.moving || !IsWindowVisible(w) || IsIconic(w))
++        {
++            ShowWindow(st.rim, SW_HIDE);
++            return;
++        }
++
++        RECT rc;
++        GetWindowRect(w, &rc);
++        const Shape s = ShapeOf(w, st);
++        if (s.w <= 0 || s.h <= 0)
++            return;
++
++        // Follow the window's own transparency, if it has any.
++        BYTE alpha = 255, a = 255;
++        DWORD flags = 0;
++        if ((GetWindowLongPtrW(w, GWL_EXSTYLE) & WS_EX_LAYERED) &&
++            GetLayeredWindowAttributes(w, NULL, &a, &flags) && (flags & LWA_ALPHA))
++            alpha = a;
++
++        const int border = BorderPx(w);
++        if (s.w != st.rimW || s.h != st.rimH || border != st.rimBorder ||
++            *st.color != st.rimColor || alpha != st.rimAlpha)
++        {
++            BITMAPINFO bi = {};
++            bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
++            bi.bmiHeader.biWidth = s.w;
++            bi.bmiHeader.biHeight = -s.h;             // top-down
++            bi.bmiHeader.biPlanes = 1;
++            bi.bmiHeader.biBitCount = 32;
++            void* bits = NULL;
++            HDC screen = GetDC(NULL);
++            HDC mem = CreateCompatibleDC(screen);
++            HBITMAP bmp = CreateDIBSection(mem, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
++            if (bmp)
++            {
++                HGDIOBJ old = SelectObject(mem, bmp);
++                RenderRing((DWORD*)bits, s, border, *st.color);
++                POINT dst = { rc.left, rc.top }, src = { 0, 0 };
++                SIZE size = { s.w, s.h };
++                BLENDFUNCTION blend = { AC_SRC_OVER, 0, alpha, AC_SRC_ALPHA };
++                if (UpdateLayeredWindow(st.rim, screen, &dst, &size, mem, &src, 0, &blend, ULW_ALPHA))
++                {
++                    st.rimW = s.w; st.rimH = s.h; st.rimBorder = border;
++                    st.rimColor = *st.color; st.rimAlpha = alpha;
++                }
++                SelectObject(mem, old);
++                DeleteObject(bmp);
++            }
++            DeleteDC(mem);
++            ReleaseDC(NULL, screen);
++        }
++        SetWindowPos(st.rim, NULL, rc.left, rc.top, 0, 0,
++            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
++    }
++
++    inline LRESULT CALLBACK Proc(HWND w, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR data)
++    {
++        State* st = (State*)data;
++        switch (msg)
++        {
++        case WM_MOVING:
++        case WM_SIZING:
++            if (!st->moving)
++            {
++                st->moving = true;
++                UpdateRim(w, *st);                    // hides it before the move
++                ApplyRegion(w, *st);
++                SendMessageW(w, WM_NCPAINT, 1, 0);
++            }
++            break;
++
++        case WM_NCDESTROY:
++            RemoveWindowSubclass(w, Proc, id);
++            if (st->rim && IsWindow(st->rim))
++                DestroyWindow(st->rim);
++            delete st;
++            return DefSubclassProc(w, msg, wp, lp);
++        }
++
++        const LRESULT result = DefSubclassProc(w, msg, wp, lp);
++
++        switch (msg)
++        {
++        case WM_EXITSIZEMOVE:
++            st->moving = false;
++            ApplyRegion(w, *st);
++            SendMessageW(w, WM_NCPAINT, 1, 0);
++            UpdateRim(w, *st);
++            break;
++        case WM_WINDOWPOSCHANGED:
++            ApplyRegion(w, *st);
++            UpdateRim(w, *st);
++            break;
++        case WM_NCPAINT:
++            PaintBorder(w, *st);
++            UpdateRim(w, *st);                        // colour may have changed
++            break;
++        case WM_DPICHANGED:
++            ApplyRegion(w, *st);
++            UpdateRim(w, *st);
++            break;
++        }
++        return result;
++    }
++
++    // radius: logical pixels (0 = square window). exponent10: 40 means 4.0.
++    inline void Attach(HWND w, const COLORREF* color, int radius, int exponent10)
++    {
++        if (radius <= 0)
++            return;
++        if (radius > 200) radius = 200;
++        if (exponent10 < 20) exponent10 = 20;
++        if (exponent10 > 100) exponent10 = 100;
++
++        static const wchar_t* const className = L"DittoSquircleRim";
++        WNDCLASSW wc = {};
++        wc.lpfnWndProc = DefWindowProcW;
++        wc.hInstance = GetModuleHandleW(NULL);
++        wc.lpszClassName = className;
++        RegisterClassW(&wc);                          // fails harmlessly if present
++
++        State* st = new State();
++        st->color = color;
++        st->radius = radius;
++        st->exponent10 = exponent10;
++        st->rim = CreateWindowExW(
++            WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
++            className, L"", WS_POPUP, 0, 0, 0, 0, w, NULL, wc.hInstance, NULL);
++        if (!SetWindowSubclass(w, Proc, 1, (DWORD_PTR)st))
++        {
++            if (st->rim) DestroyWindow(st->rim);
++            delete st;
++            return;
++        }
++        ApplyRegion(w, *st);
++        UpdateRim(w, *st);
 +    }
 +}
 diff --git a/src/ToolTipEx.cpp b/src/ToolTipEx.cpp
