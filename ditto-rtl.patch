@@ -602,6 +602,687 @@ index 577fbff..844022f 100644
  					m_pHandler->OnClipboardChange(m_activeWindow, m_activeWindowTitle);
  
  					m_dwLastCopy = dwNow;
+diff --git a/src/D2DList.h b/src/D2DList.h
+new file mode 100644
+index 0000000..7ff39f0
+--- /dev/null
++++ b/src/D2DList.h
+@@ -0,0 +1,399 @@
++// D2DList.h - draws the rows of the clip list with Direct2D / DirectWrite
++// (GPU) instead of GDI. Header-only; no MFC.
++//
++// The list view control stays the "engine": selection, scrolling, keyboard,
++// mouse and the virtual item list are untouched. Only the painting moves here.
++#pragma once
++
++#include <windows.h>
++#include <d2d1.h>
++#include <dwrite.h>
++#include <string>
++#include <vector>
++#include "RtlText.h"
++#include "DWriteFont.h"	// GDI font names -> DirectWrite family + weight
++
++#ifdef _MSC_VER
++#pragma comment(lib, "d2d1.lib")
++#pragma comment(lib, "dwrite.lib")
++#endif
++
++namespace D2DList
++{
++    // Premultiplied BGRA picture, drawn pixel for pixel at (x, y).
++    struct Picture
++    {
++        int x = 0, y = 0, w = 0, h = 0;
++        std::vector<DWORD> pixels;
++    };
++
++    struct Row
++    {
++        RECT rect = {};                 // whole row
++        COLORREF back = 0, textColor = 0;
++        bool pasted = false;            // marker bar at the left edge
++        RECT pastedRect = {};
++        COLORREF pastedColor = 0;
++        int number = -1;                // quick paste digit, -1 = none
++        RECT numberRect = {};
++        int numberLineX = 0;
++        COLORREF numberColor = 0;
++        bool swatch = false;            // colour code preview
++        RECT swatchRect = {};
++        COLORREF swatchColor = 0;
++        BYTE swatchAlpha = 255;
++        std::vector<Picture> pictures;  // thumbnail and symbol icons
++        RECT textRect = {};
++        std::wstring text;              // may hold search highlight tags
++        bool rtl = false;
++    };
++
++    // GDI-style font name and metrics, so that rows lay out as before.
++    struct Font
++    {
++        std::wstring family;            // the GDI face name
++        float size = 12;                // em size in pixels
++        int lineHeight = 16, ascent = 13;
++        int weight = 400;
++        bool italic = false;
++
++        bool operator==(const Font& o) const
++        {
++            return family == o.family && size == o.size && lineHeight == o.lineHeight &&
++                   ascent == o.ascent && weight == o.weight && italic == o.italic;
++        }
++    };
++
++    inline Font FromGdiFont(HFONT font)
++    {
++        LOGFONTW lf = {};
++        GetObjectW(font, sizeof(lf), &lf);
++        HDC dc = CreateCompatibleDC(NULL);
++        HGDIOBJ old = SelectObject(dc, font);
++        TEXTMETRICW tm = {};
++        GetTextMetricsW(dc, &tm);
++        wchar_t face[LF_FACESIZE] = {};
++        GetTextFaceW(dc, LF_FACESIZE, face);        // the font really in use
++        SelectObject(dc, old);
++        DeleteDC(dc);
++
++        Font f;
++        // The requested name, unless GDI substituted another font for it.
++        f.family = _wcsicmp(face, lf.lfFaceName) == 0 ? lf.lfFaceName : face;
++        f.size = (float)(tm.tmHeight - tm.tmInternalLeading);
++        f.lineHeight = tm.tmHeight;
++        f.ascent = tm.tmAscent;
++        f.weight = lf.lfWeight ? lf.lfWeight : tm.tmWeight;
++        f.italic = tm.tmItalic != 0;
++        return f;
++    }
++
++    // Converts a packed DIB (the thumbnail) to a Picture.
++    inline bool FromDib(const BITMAPINFO* dib, Picture& out)
++    {
++        const BITMAPINFOHEADER& h = dib->bmiHeader;
++        const int w = h.biWidth, height = h.biHeight < 0 ? -h.biHeight : h.biHeight;
++        if (w <= 0 || height <= 0 || w > 4096 || height > 4096)
++            return false;
++
++        const int colors = h.biClrUsed ? h.biClrUsed : (h.biBitCount <= 8 ? 1 << h.biBitCount : 0);
++        const BYTE* bits = (const BYTE*)dib + h.biSize + colors * sizeof(RGBQUAD) +
++                           ((h.biCompression == BI_BITFIELDS && h.biSize == sizeof(BITMAPINFOHEADER)) ? 12 : 0);
++
++        BITMAPINFO bi = {};
++        bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
++        bi.bmiHeader.biWidth = w;
++        bi.bmiHeader.biHeight = -height;
++        bi.bmiHeader.biPlanes = 1;
++        bi.bmiHeader.biBitCount = 32;
++        void* target = NULL;
++        HDC dc = CreateCompatibleDC(NULL);
++        HBITMAP bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &target, NULL, 0);
++        bool ok = false;
++        if (bmp)
++        {
++            HGDIOBJ old = SelectObject(dc, bmp);
++            ok = StretchDIBits(dc, 0, 0, w, height, 0, 0, w, height, bits, dib, DIB_RGB_COLORS, SRCCOPY) != 0;
++            GdiFlush();
++            if (ok)
++            {
++                out.w = w;
++                out.h = height;
++                out.pixels.assign((const DWORD*)target, (const DWORD*)target + (size_t)w * height);
++                for (DWORD& p : out.pixels)
++                    p |= 0xFF000000;                // screenshots are opaque
++            }
++            SelectObject(dc, old);
++            DeleteObject(bmp);
++        }
++        DeleteDC(dc);
++        return ok;
++    }
++
++    template <class T> inline void Release(T*& p)
++    {
++        if (p) { p->Release(); p = NULL; }
++    }
++
++    inline D2D1_COLOR_F Color(COLORREF c, float alpha = 1.0f)
++    {
++        return D2D1::ColorF(GetRValue(c) / 255.0f, GetGValue(c) / 255.0f, GetBValue(c) / 255.0f, alpha);
++    }
++
++    inline D2D1_RECT_F RectF(const RECT& r)
++    {
++        return D2D1::RectF((float)r.left, (float)r.top, (float)r.right, (float)r.bottom);
++    }
++
++    class Painter
++    {
++    public:
++        Painter() = default;
++        Painter(const Painter&) = delete;
++        Painter& operator=(const Painter&) = delete;
++        ~Painter()
++        {
++            Release(m_target);
++            Release(m_format);
++            Release(m_smallFormat);
++            Release(m_write);
++            Release(m_factory);
++        }
++
++        // Paints the whole client area. Returns false if Direct2D cannot be
++        // used; the caller then goes back to GDI.
++        bool Paint(HWND window, const std::vector<Row>& rows, const Font& font,
++                   const Font& smallFont, COLORREF clear, COLORREF highlight)
++        {
++            if (!Factories() || !Formats(font, smallFont))
++                return false;
++
++            RECT rc;
++            GetClientRect(window, &rc);
++            const D2D1_SIZE_U size = D2D1::SizeU(rc.right > 0 ? rc.right : 1, rc.bottom > 0 ? rc.bottom : 1);
++
++            if (m_target && m_window != window)
++                Release(m_target);
++            if (!m_target)
++            {
++                // 96 DPI: one Direct2D unit is one pixel. IMMEDIATELY: never
++                // block the UI thread waiting for the screen refresh.
++                const HRESULT hr = m_factory->CreateHwndRenderTarget(
++                    D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_DEFAULT,
++                        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE), 96.0f, 96.0f),
++                    D2D1::HwndRenderTargetProperties(window, size, D2D1_PRESENT_OPTIONS_IMMEDIATELY),
++                    &m_target);
++                if (FAILED(hr))
++                    return false;
++                m_window = window;
++            }
++            else
++            {
++                const D2D1_SIZE_U now = m_target->GetPixelSize();
++                if ((now.width != size.width || now.height != size.height) && FAILED(m_target->Resize(size)))
++                    Release(m_target);
++                if (!m_target)
++                    return Paint(window, rows, font, smallFont, clear, highlight);
++            }
++
++            const HRESULT hr = Draw(m_target, rows, clear, highlight);
++            if (hr == (HRESULT)D2DERR_RECREATE_TARGET)
++            {
++                Release(m_target);                  // graphics device was reset
++                InvalidateRect(window, NULL, FALSE);
++                return true;
++            }
++            return SUCCEEDED(hr);
++        }
++
++        // Draws the rows on any render target (also used by the tests).
++        HRESULT Draw(ID2D1RenderTarget* rt, const std::vector<Row>& rows, COLORREF clear, COLORREF highlight)
++        {
++            ID2D1SolidColorBrush* brush = NULL;
++            ID2D1SolidColorBrush* hit = NULL;
++            rt->BeginDraw();
++            rt->Clear(Color(clear));
++            rt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE);
++            rt->SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);     // crisp rectangles
++
++            if (SUCCEEDED(rt->CreateSolidColorBrush(Color(0), &brush)) &&
++                SUCCEEDED(rt->CreateSolidColorBrush(Color(highlight), &hit)))
++            {
++                for (const Row& row : rows)
++                    DrawRow(rt, row, brush, hit);
++            }
++            Release(hit);
++            Release(brush);
++            return rt->EndDraw();
++        }
++
++        bool Factories()
++        {
++            if (!m_factory && FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, &m_factory)))
++                return false;
++            if (!m_write && FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED,
++                    __uuidof(IDWriteFactory), reinterpret_cast<IUnknown**>(&m_write))))
++                return false;
++            return true;
++        }
++
++        bool Formats(const Font& font, const Font& smallFont)
++        {
++            return Format(font, m_font, m_format) && Format(smallFont, m_smallFont, m_smallFormat);
++        }
++
++        ID2D1Factory* Factory() const { return m_factory; }
++
++    private:
++        bool Format(const Font& wanted, Font& have, IDWriteTextFormat*& format)
++        {
++            if (format && wanted == have)
++                return true;
++            Release(format);
++
++            LOGFONTW lf = {};
++            lstrcpynW(lf.lfFaceName, wanted.family.c_str(), LF_FACESIZE);
++            lf.lfWeight = wanted.weight;
++            lf.lfItalic = wanted.italic;
++            lf.lfHeight = -(LONG)wanted.size;
++            lf.lfCharSet = DEFAULT_CHARSET;
++            DWriteFont::Face face;
++            if (!DWriteFont::FromGdi(m_write, lf, face))
++            {
++                face.family = wanted.family;
++                face.weight = (DWRITE_FONT_WEIGHT)wanted.weight;
++            }
++            const HRESULT made = m_write->CreateTextFormat(face.family.c_str(), face.collection,
++                face.weight, face.style, face.stretch, wanted.size > 1 ? wanted.size : 12.0f, L"", &format);
++            DWriteFont::Free(face.collection);      // the format keeps its own reference
++            if (FAILED(made))
++                return false;
++            format->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
++            format->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM,
++                                   (float)wanted.lineHeight, (float)wanted.ascent);
++            have = wanted;
++            return true;
++        }
++
++        void Fill(ID2D1RenderTarget* rt, const RECT& r, ID2D1SolidColorBrush* brush, COLORREF c, float a = 1.0f)
++        {
++            brush->SetColor(Color(c, a));
++            rt->FillRectangle(RectF(r), brush);
++        }
++
++        void DrawRow(ID2D1RenderTarget* rt, const Row& row, ID2D1SolidColorBrush* brush, ID2D1SolidColorBrush* hit)
++        {
++            rt->PushAxisAlignedClip(RectF(row.rect), D2D1_ANTIALIAS_MODE_ALIASED);
++            Fill(rt, row.rect, brush, row.back);
++            if (row.pasted)
++                Fill(rt, row.pastedRect, brush, row.pastedColor);
++
++            if (row.swatch)
++            {
++                if (row.swatchAlpha < 255)          // checkerboard under it
++                {
++                    const int cell = 4;
++                    for (int y = row.swatchRect.top; y < row.swatchRect.bottom; y += cell)
++                        for (int x = row.swatchRect.left; x < row.swatchRect.right; x += cell)
++                        {
++                            RECT r = { x, y, x + cell, y + cell };
++                            IntersectRect(&r, &r, &row.swatchRect);
++                            const bool dark = ((x - row.swatchRect.left) / cell + (y - row.swatchRect.top) / cell) & 1;
++                            Fill(rt, r, brush, dark ? RGB(204, 204, 204) : RGB(255, 255, 255));
++                        }
++                }
++                Fill(rt, row.swatchRect, brush, row.swatchColor, row.swatchAlpha / 255.0f);
++            }
++
++            for (const Picture& p : row.pictures)
++            {
++                ID2D1Bitmap* bitmap = NULL;
++                if (p.w > 0 && p.h > 0 && p.pixels.size() == (size_t)p.w * p.h &&
++                    SUCCEEDED(rt->CreateBitmap(D2D1::SizeU(p.w, p.h), p.pixels.data(), p.w * 4,
++                        D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,
++                            D2D1_ALPHA_MODE_PREMULTIPLIED), 96.0f, 96.0f), &bitmap)))
++                {
++                    rt->DrawBitmap(bitmap,
++                        D2D1::RectF((float)p.x, (float)p.y, (float)(p.x + p.w), (float)(p.y + p.h)),
++                        1.0f, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
++                    Release(bitmap);
++                }
++            }
++
++            DrawRowText(rt, row, brush, hit);
++
++            if (row.number >= 0)
++            {
++                const wchar_t digit = (wchar_t)(L'0' + row.number % 10);
++                brush->SetColor(Color(row.numberColor));
++                rt->DrawText(&digit, 1, m_smallFormat, RectF(row.numberRect), brush);
++                const RECT line = { row.numberLineX, row.rect.top, row.numberLineX + 1, row.rect.bottom };
++                Fill(rt, line, brush, row.numberColor);
++            }
++            rt->PopAxisAlignedClip();
++        }
++
++        void DrawRowText(ID2D1RenderTarget* rt, const Row& row, ID2D1SolidColorBrush* brush, ID2D1SolidColorBrush* hit)
++        {
++            const RECT& r = row.textRect;
++            const float width = (float)(r.right - r.left);
++            if (width <= 0 || row.text.empty())
++                return;
++
++            rt->PushAxisAlignedClip(RectF(r), D2D1_ANTIALIAS_MODE_ALIASED);
++            const std::vector<RtlText::Line> lines = RtlText::Parse(row.text.c_str(), (int)row.text.size());
++            int y = r.top;
++
++            for (size_t n = 0; n < lines.size() && y < r.bottom; ++n, y += m_font.lineHeight)
++            {
++                const RtlText::Line& line = lines[n];
++                if (line.text.empty())
++                    continue;
++
++                // Same rules as the GDI path: an RTL clip is right aligned and
++                // each of its lines has its own reading order.
++                const bool lineRtl = row.rtl &&
++                    RtlText::Detect(line.text.c_str(), (int)line.text.size()) != RtlText::DIR_LTR;
++
++                IDWriteTextLayout* layout = NULL;
++                if (FAILED(m_write->CreateTextLayout(line.text.c_str(), (UINT32)line.text.size(),
++                        m_format, width, (float)m_font.lineHeight, &layout)))
++                    continue;
++
++                if (lineRtl)
++                    layout->SetReadingDirection(DWRITE_READING_DIRECTION_RIGHT_TO_LEFT);
++                else if (row.rtl)
++                {
++                    // An LTR line in an RTL clip: right aligned, unless it is
++                    // too long, so that its beginning stays visible.
++                    DWRITE_TEXT_METRICS metrics = {};
++                    if (SUCCEEDED(layout->GetMetrics(&metrics)) && metrics.widthIncludingTrailingWhitespace <= width)
++                        layout->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
++                }
++
++                for (const RtlText::Range& range : line.hits)
++                    if (range.end > range.start)
++                    {
++                        const DWRITE_TEXT_RANGE span = { (UINT32)range.start, (UINT32)(range.end - range.start) };
++                        layout->SetDrawingEffect(hit, span);
++                    }
++
++                brush->SetColor(Color(row.textColor));
++                // 4 = D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT (colour emoji,
++                // Windows 8.1+), written as a number for older headers.
++                rt->DrawTextLayout(D2D1::Point2F((float)r.left, (float)y), layout, brush,
++                                   (D2D1_DRAW_TEXT_OPTIONS)4);
++                layout->Release();
++            }
++            rt->PopAxisAlignedClip();
++        }
++
++        ID2D1Factory* m_factory = NULL;
++        IDWriteFactory* m_write = NULL;
++        ID2D1HwndRenderTarget* m_target = NULL;
++        IDWriteTextFormat* m_format = NULL;
++        IDWriteTextFormat* m_smallFormat = NULL;
++        Font m_font, m_smallFont;
++        HWND m_window = NULL;
++    };
++}
+diff --git a/src/DWriteFont.h b/src/DWriteFont.h
+new file mode 100644
+index 0000000..edadb51
+--- /dev/null
++++ b/src/DWriteFont.h
+@@ -0,0 +1,257 @@
++// DWriteFont.h - finds the DirectWrite font that GDI means by a font name.
++//
++// GDI names one family per weight ("SF Hebrew Rounded Medium"); DirectWrite
++// knows the family "SF Hebrew Rounded" at weight 500. The steps are taken
++// from the resolver in AB's cmdtab.cpp:
++//   1. DirectWrite's GDI mapper (accepted only if the name really matches)
++//   2. search of installed fonts by Win32 family name / full name
++//   3. the name as a DirectWrite family name
++//   4. ask GDI which face it uses, and find it - or build a one-file
++//      collection from that file (per-user and variable fonts)
++#pragma once
++
++#include <windows.h>
++#include <dwrite_3.h>
++#include <wchar.h>
++#include <string>
++
++namespace DWriteFont
++{
++    struct Face
++    {
++        std::wstring family;
++        DWRITE_FONT_WEIGHT weight = DWRITE_FONT_WEIGHT_NORMAL;
++        DWRITE_FONT_STYLE style = DWRITE_FONT_STYLE_NORMAL;
++        DWRITE_FONT_STRETCH stretch = DWRITE_FONT_STRETCH_NORMAL;
++        IDWriteFontCollection* collection = NULL;   // NULL = system; owned
++    };
++
++    template <class T> inline void Free(T*& p) { if (p) { p->Release(); p = NULL; } }
++
++    inline bool Has(IDWriteLocalizedStrings* names, const wchar_t* wanted)
++    {
++        for (UINT32 i = 0; i < names->GetCount(); ++i)
++        {
++            wchar_t text[256];
++            if (SUCCEEDED(names->GetString(i, text, 256)) && _wcsicmp(text, wanted) == 0)
++                return true;
++        }
++        return false;
++    }
++
++    inline bool First(IDWriteLocalizedStrings* names, std::wstring& out)
++    {
++        UINT32 index = 0;
++        BOOL exists = FALSE;
++        if (FAILED(names->FindLocaleName(L"en-us", &index, &exists)) || !exists)
++            index = 0;
++        wchar_t text[256];
++        if (names->GetCount() == 0 || FAILED(names->GetString(index, text, 256)))
++            return false;
++        out = text;
++        return true;
++    }
++
++    // Is 'wanted' the Win32 family name or the full name of this font?
++    inline bool IsNamed(IDWriteFont* font, const wchar_t* wanted)
++    {
++        const DWRITE_INFORMATIONAL_STRING_ID ids[] = {
++            DWRITE_INFORMATIONAL_STRING_WIN32_FAMILY_NAMES, DWRITE_INFORMATIONAL_STRING_FULL_NAME };
++        for (DWRITE_INFORMATIONAL_STRING_ID id : ids)
++        {
++            IDWriteLocalizedStrings* names = NULL;
++            BOOL exists = FALSE;
++            const bool has = SUCCEEDED(font->GetInformationalStrings(id, &names, &exists)) &&
++                             exists && names && Has(names, wanted);
++            Free(names);
++            if (has)
++                return true;
++        }
++        // "family + face", for named instances of variable fonts.
++        IDWriteFontFamily* family = NULL;
++        IDWriteLocalizedStrings* familyNames = NULL;
++        IDWriteLocalizedStrings* faceNames = NULL;
++        std::wstring a, b;
++        const bool has = SUCCEEDED(font->GetFontFamily(&family)) && family &&
++            SUCCEEDED(family->GetFamilyNames(&familyNames)) && familyNames &&
++            SUCCEEDED(font->GetFaceNames(&faceNames)) && faceNames &&
++            First(familyNames, a) && First(faceNames, b) && _wcsicmp((a + L" " + b).c_str(), wanted) == 0;
++        Free(faceNames);
++        Free(familyNames);
++        Free(family);
++        return has;
++    }
++
++    inline bool HasFamilyName(IDWriteFont* font, const wchar_t* wanted)
++    {
++        IDWriteFontFamily* family = NULL;
++        IDWriteLocalizedStrings* names = NULL;
++        const bool has = SUCCEEDED(font->GetFontFamily(&family)) && family &&
++            SUCCEEDED(family->GetFamilyNames(&names)) && names && Has(names, wanted);
++        Free(names);
++        Free(family);
++        return has;
++    }
++
++    // The font named 'name' whose weight is nearest to 'weight'.
++    inline IDWriteFont* Search(IDWriteFontCollection* collection, const wchar_t* name, int weight, bool italic)
++    {
++        IDWriteFont* best = NULL;
++        int bestScore = 0x7FFFFFFF;
++        for (UINT32 i = 0; i < collection->GetFontFamilyCount(); ++i)
++        {
++            IDWriteFontFamily* family = NULL;
++            if (FAILED(collection->GetFontFamily(i, &family)) || !family)
++                continue;
++            for (UINT32 j = 0; j < family->GetFontCount(); ++j)
++            {
++                IDWriteFont* font = NULL;
++                if (FAILED(family->GetFont(j, &font)) || !font)
++                    continue;
++                const int diff = (int)font->GetWeight() - weight;
++                const int score = (diff < 0 ? -diff : diff) +
++                    ((font->GetStyle() != DWRITE_FONT_STYLE_NORMAL) != italic ? 1000 : 0);
++                if (score < bestScore && IsNamed(font, name))
++                {
++                    Free(best);
++                    best = font;
++                    bestScore = score;
++                }
++                else
++                    font->Release();
++            }
++            family->Release();
++        }
++        return best;
++    }
++
++    inline bool Fill(Face& out, IDWriteFont* font, int wantedWeight, IDWriteFontCollection* collection)
++    {
++        IDWriteFontFamily* family = NULL;
++        IDWriteLocalizedStrings* names = NULL;
++        const bool ok = SUCCEEDED(font->GetFontFamily(&family)) && family &&
++            SUCCEEDED(family->GetFamilyNames(&names)) && names && First(names, out.family);
++        if (ok)
++        {
++            // The weight belongs to the face (Medium = 500); an explicit
++            // bold request still wins.
++            out.weight = (wantedWeight >= FW_SEMIBOLD) ? (DWRITE_FONT_WEIGHT)wantedWeight : font->GetWeight();
++            out.style = font->GetStyle();
++            out.stretch = font->GetStretch();
++            out.collection = collection;
++            if (collection)
++                collection->AddRef();
++        }
++        Free(names);
++        Free(family);
++        return ok;
++    }
++
++    // A collection made of one font file (Windows 10 1607 and later).
++    inline IDWriteFontCollection* FromFile(IDWriteFactory* factory, const wchar_t* path, UINT32 faceIndex)
++    {
++        IDWriteFactory3* f3 = NULL;
++        if (FAILED(factory->QueryInterface(__uuidof(IDWriteFactory3), (void**)&f3)) || !f3)
++            return NULL;
++
++        IDWriteFontCollection1* collection = NULL;
++        IDWriteFontSetBuilder* builder = NULL;
++        IDWriteFontFaceReference* reference = NULL;
++        IDWriteFontSet* set = NULL;
++        if (SUCCEEDED(f3->CreateFontSetBuilder(&builder)) && builder &&
++            SUCCEEDED(f3->CreateFontFaceReference(path, NULL, faceIndex, DWRITE_FONT_SIMULATIONS_NONE, &reference)) &&
++            SUCCEEDED(builder->AddFontFaceReference(reference)) &&
++            SUCCEEDED(builder->CreateFontSet(&set)))
++            f3->CreateFontCollectionFromFontSet(set, &collection);
++        Free(set);
++        Free(reference);
++        Free(builder);
++        Free(f3);
++        return collection;
++    }
++
++    inline bool FromGdi(IDWriteFactory* factory, const LOGFONTW& wanted, Face& out)
++    {
++        const wchar_t* name = wanted.lfFaceName;
++        const int weight = wanted.lfWeight ? wanted.lfWeight : FW_NORMAL;
++        const bool italic = wanted.lfItalic != 0;
++        bool found = false;
++
++        IDWriteGdiInterop* interop = NULL;
++        IDWriteFontCollection* system = NULL;
++        if (FAILED(factory->GetGdiInterop(&interop)) || FAILED(factory->GetSystemFontCollection(&system, FALSE)))
++        {
++            Free(interop);
++            return false;
++        }
++
++        IDWriteFont* font = NULL;
++        if (SUCCEEDED(interop->CreateFontFromLOGFONT(&wanted, &font)) && font)          // 1
++        {
++            if (IsNamed(font, name) || HasFamilyName(font, name))
++                found = Fill(out, font, weight, NULL);
++            Free(font);
++        }
++        if (!found && (font = Search(system, name, weight, italic)) != NULL)            // 2
++        {
++            found = Fill(out, font, weight, NULL);
++            Free(font);
++        }
++        UINT32 index = 0;
++        BOOL exists = FALSE;
++        if (!found && SUCCEEDED(system->FindFamilyName(name, &index, &exists)) && exists) // 3
++        {
++            out.family = name;
++            out.weight = (DWRITE_FONT_WEIGHT)weight;
++            out.style = italic ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL;
++            found = true;
++        }
++        if (!found)                                                                     // 4
++        {
++            HFONT gdi = CreateFontIndirectW(&wanted);
++            HDC dc = CreateCompatibleDC(NULL);
++            HGDIOBJ old = SelectObject(dc, gdi);
++            IDWriteFontFace* face = NULL;
++            if (SUCCEEDED(interop->CreateFontFaceFromHdc(dc, &face)) && face)
++            {
++                if (SUCCEEDED(system->GetFontFromFontFace(face, &font)) && font)
++                {
++                    found = Fill(out, font, weight, NULL);
++                    Free(font);
++                }
++                UINT32 files = 1;
++                IDWriteFontFile* file = NULL;
++                const void* key = NULL;
++                UINT32 keySize = 0, length = 0;
++                IDWriteFontFileLoader* loader = NULL;
++                IDWriteLocalFontFileLoader* local = NULL;
++                wchar_t path[MAX_PATH];
++                if (!found && SUCCEEDED(face->GetFiles(&files, &file)) && file &&
++                    SUCCEEDED(file->GetReferenceKey(&key, &keySize)) &&
++                    SUCCEEDED(file->GetLoader(&loader)) && loader &&
++                    SUCCEEDED(loader->QueryInterface(__uuidof(IDWriteLocalFontFileLoader), (void**)&local)) &&
++                    SUCCEEDED(local->GetFilePathLengthFromKey(key, keySize, &length)) && length < MAX_PATH &&
++                    SUCCEEDED(local->GetFilePathFromKey(key, keySize, path, MAX_PATH)))
++                {
++                    IDWriteFontCollection* own = FromFile(factory, path, face->GetIndex());
++                    if (own && (font = Search(own, name, weight, italic)) != NULL)
++                    {
++                        found = Fill(out, font, weight, own);
++                        Free(font);
++                    }
++                    Free(own);
++                }
++                Free(local);
++                Free(loader);
++                Free(file);
++                Free(face);
++            }
++            SelectObject(dc, old);
++            DeleteDC(dc);
++            DeleteObject(gdi);
++        }
++        Free(system);
++        Free(interop);
++        return found;
++    }
++}
+diff --git a/src/GdiImageDrawer.h b/src/GdiImageDrawer.h
+index 6e5ebe6..d8d9264 100644
+--- a/src/GdiImageDrawer.h
++++ b/src/GdiImageDrawer.h
+@@ -16,6 +16,8 @@ public:
+ 	BOOL LoadRaw(unsigned char* bitmapData, int imageSize);
+ 
+ 	UINT ImageWidth() { return m_pStdImage->m_pBitmap->GetWidth(); }
++	// The loaded picture, for the Direct2D list painter.
++	Gdiplus::Bitmap* GdiBitmap() { return m_pStdImage ? m_pStdImage->m_pBitmap : NULL; }
+ 	UINT ImageHeight() { return m_pStdImage->m_pBitmap->GetHeight(); }
+ 
+ 	void Reset();
 diff --git a/src/HoverDelay.h b/src/HoverDelay.h
 new file mode 100644
 index 0000000..679bcb6
@@ -658,19 +1339,28 @@ index 0000000..679bcb6
 +    }
 +}
 diff --git a/src/QListCtrl.cpp b/src/QListCtrl.cpp
-index 3c9cf30..91410cf 100644
+index 3c9cf30..63ab251 100644
 --- a/src/QListCtrl.cpp
 +++ b/src/QListCtrl.cpp
-@@ -10,6 +10,8 @@
+@@ -10,6 +10,9 @@
  #include "DittoCopyBuffer.h"
  #include <atlbase.h>
  #include "DrawHTML.h"
 +#include "RtlText.h"	// Hebrew/Arabic right-to-left drawing
 +#include "HoverDelay.h"	// configurable tooltip delay
++#include "D2DList.h"	// GPU (Direct2D) painting of the rows
  #include "..\Shared\TextConvert.h"
  #include <cmath>
  #include <vector>
-@@ -270,9 +272,11 @@ BEGIN_MESSAGE_MAP(CQListCtrl, CListCtrl)
+@@ -261,6 +264,7 @@ BEGIN_MESSAGE_MAP(CQListCtrl, CListCtrl)
+ 	ON_WM_MOUSEMOVE()
+ 	ON_WM_SYSKEYDOWN()
+ 	ON_WM_ERASEBKGND()
++	ON_WM_PAINT()
+ 	ON_WM_CREATE()
+ 	ON_WM_HSCROLL()
+ 	ON_WM_TIMER()
+@@ -270,9 +274,11 @@ BEGIN_MESSAGE_MAP(CQListCtrl, CListCtrl)
  	//}}AFX_MSG_MAP
  	ON_NOTIFY_EX_RANGE(TTN_NEEDTEXTW, 0, 0xFFFF, OnToolTipText)
  	ON_NOTIFY_EX_RANGE(TTN_NEEDTEXTA, 0, 0xFFFF, OnToolTipText)
@@ -682,7 +1372,7 @@ index 3c9cf30..91410cf 100644
  END_MESSAGE_MAP()
  
  /////////////////////////////////////////////////////////////////////////////
-@@ -554,6 +558,11 @@ void CQListCtrl::OnCustomdrawList(NMHDR* pNMHDR, LRESULT* pResult)
+@@ -554,6 +560,11 @@ void CQListCtrl::OnCustomdrawList(NMHDR* pNMHDR, LRESULT* pResult)
  
  		DrawBitMap(nItem, rcText, pDC, csText);
  
@@ -694,7 +1384,7 @@ index 3c9cf30..91410cf 100644
  		// draw the symbol box
  		if (strSymbols.GetLength() > 0)
  		{
-@@ -588,12 +597,41 @@ void CQListCtrl::OnCustomdrawList(NMHDR* pNMHDR, LRESULT* pResult)
+@@ -588,12 +599,41 @@ void CQListCtrl::OnCustomdrawList(NMHDR* pNMHDR, LRESULT* pResult)
  			}
  		}
  
@@ -739,7 +1429,33 @@ index 3c9cf30..91410cf 100644
  			{
  				DrawHTML(pDC->m_hDC, csText, csText.GetLength(), rcText, DT_VCENTER | DT_EXPANDTABS | DT_NOPREFIX);
  			}
-@@ -1264,6 +1302,24 @@ BOOL CQListCtrl::OnToolTipText(UINT id, NMHDR* pNMHDR, LRESULT* pResult)
+@@ -845,7 +885,14 @@ void CQListCtrl::DrawCopiedColorCode(CString& csText, CRect& rcText, CDC* pDC)
+ 		pastedRect.right = pastedRect.left + boxSize;
+ 		pastedRect.bottom = pastedRect.top + boxSize;
+ 
+-		if (alpha < 255)
++		if (m_swatchCapture)	// GPU painter: only report what to draw
++		{
++			m_swatchCapture->found = true;
++			m_swatchCapture->rect = pastedRect;
++			m_swatchCapture->color = color;
++			m_swatchCapture->alpha = alpha;
++		}
++		else if (alpha < 255)
+ 		{
+ 			DrawCheckerboard(pDC, pastedRect);
+ 
+@@ -1213,6 +1260,9 @@ void CQListCtrl::OnSysKeyDown(UINT nChar, UINT nRepCnt, UINT nFlags)
+ 
+ BOOL CQListCtrl::OnEraseBkgnd(CDC* pDC)
+ {
++	// Direct2D repaints the whole client area; erasing first would flicker.
++	if (UseGpu())
++		return TRUE;
+ 
+ 	CRect rect;
+ 	GetClientRect(&rect);
+@@ -1264,6 +1314,24 @@ BOOL CQListCtrl::OnToolTipText(UINT id, NMHDR* pNMHDR, LRESULT* pResult)
  	//Replace the tabs with spaces, the tooltip didn't like the \t s
  	strTipText.Replace(_T("\t"), _T("  "));
  
@@ -764,7 +1480,7 @@ index 3c9cf30..91410cf 100644
  	int nLength = strTipText.GetLength() + 2;
  
  #ifndef _UNICODE
-@@ -1314,6 +1370,15 @@ BOOL CQListCtrl::OnToolTipText(UINT id, NMHDR* pNMHDR, LRESULT* pResult)
+@@ -1314,6 +1382,15 @@ BOOL CQListCtrl::OnToolTipText(UINT id, NMHDR* pNMHDR, LRESULT* pResult)
  	return TRUE;    // message was handled
  }
  
@@ -780,7 +1496,7 @@ index 3c9cf30..91410cf 100644
  INT_PTR CQListCtrl::OnToolHitTest(CPoint point, TOOLINFO* pTI) const
  {
  	CRect rect;
-@@ -1349,6 +1414,10 @@ int CQListCtrl::OnCreate(LPCREATESTRUCT lpCreateStruct)
+@@ -1349,6 +1426,14 @@ int CQListCtrl::OnCreate(LPCREATESTRUCT lpCreateStruct)
  	if (CListCtrl::OnCreate(lpCreateStruct) == -1)
  		return -1;
  
@@ -788,10 +1504,14 @@ index 3c9cf30..91410cf 100644
 +	// Ditto.Settings value "ToolTipDelay"; 0 = the Windows default).
 +	m_hoverDelay = CGetSetOptions::GetProfileLong(_T("ToolTipDelay"), 1000);
 +
++	// GPU painting; "UseGpuList" = 0 goes back to the original GDI painting.
++	if (!m_gpu && CGetSetOptions::GetProfileLong(_T("UseGpuList"), 1) != 0)
++		m_gpu.reset(new D2DList::Painter);
++
  	if (CGetSetOptions::m_tooltipTimeout > 0 ||
  		CGetSetOptions::m_tooltipTimeout == -1)
  	{
-@@ -1862,6 +1931,9 @@ CClipFormatQListCtrl* CQListCtrl::GetItem_CF_RTF_ClipFormat(int nItem)
+@@ -1862,6 +1947,9 @@ CClipFormatQListCtrl* CQListCtrl::GetItem_CF_RTF_ClipFormat(int nItem)
  void CQListCtrl::OnHScroll(UINT nSBCode, UINT nPos, CScrollBar* pScrollBar)
  {
  	CListCtrl::OnHScroll(nSBCode, nPos, pScrollBar);
@@ -801,7 +1521,7 @@ index 3c9cf30..91410cf 100644
  }
  
  void CQListCtrl::DestroyAndCreateAccelerator(BOOL bCreate, CppSQLite3DB& db)
-@@ -1949,7 +2021,8 @@ void CQListCtrl::OnSelectionChange(NMHDR* pNMHDR, LRESULT* pResult)
+@@ -1949,7 +2037,8 @@ void CQListCtrl::OnSelectionChange(NMHDR* pNMHDR, LRESULT* pResult)
  		if (CGetSetOptions::m_bAllwaysShowDescription)
  		{
  			KillTimer(TIMER_SHOW_PROPERTIES);
@@ -811,7 +1531,7 @@ index 3c9cf30..91410cf 100644
  		}
  		if (GetSelectedCount() > 0)
  			theApp.SetStatus(NULL, FALSE);
-@@ -2141,6 +2214,9 @@ void CQListCtrl::OnMouseMove(UINT nFlags, CPoint point)
+@@ -2141,6 +2230,9 @@ void CQListCtrl::OnMouseMove(UINT nFlags, CPoint point)
  		}
  	}
  
@@ -821,7 +1541,7 @@ index 3c9cf30..91410cf 100644
  	CListCtrl::OnMouseMove(nFlags, point);
  }
  
-@@ -2331,4 +2407,13 @@ void CQListCtrl::OnMouseHWheel(UINT nFlags, short zDelta, CPoint pt)
+@@ -2331,4 +2423,246 @@ void CQListCtrl::OnMouseHWheel(UINT nFlags, short zDelta, CPoint pt)
  	}
  
  	//CListCtrl::OnMouseHWheel(nFlags, zDelta, pt);
@@ -837,14 +1557,279 @@ index 3c9cf30..91410cf 100644
 +	Invalidate(FALSE);
 +	return result;
 +}
++
++// ---------------------------------------------------------------------------
++// GPU painting. The list view still handles selection, scrolling, keyboard and
++// mouse; these functions only replace what it looks like on screen.
++
++// "Draw RTF text" renders through a RichEdit into a GDI DC, so it keeps GDI.
++bool CQListCtrl::UseGpu() const
++{
++	return m_gpu && CGetSetOptions::m_bDrawRTF == FALSE;
++}
++
++void CQListCtrl::OnPaint()
++{
++	if (!UseGpu())
++	{
++		Default();	// original path: the list view + OnCustomdrawList
++		return;
++	}
++
++	CPaintDC dc(this);
++	if (!PaintWithGpu(dc))
++	{
++		m_gpu.reset();	// no usable Direct2D: stay with GDI from now on
++		Invalidate();
++	}
++}
++
++bool CQListCtrl::PaintWithGpu(CDC& dc)
++{
++	CRect client;
++	GetClientRect(client);
++
++	// The list is wider than its parent (hidden scrollbar): right edge that is
++	// really visible, for right aligned text.
++	int visibleRight = client.right;
++	if (CWnd* pParent = GetParent())
++	{
++		CRect rcParent;
++		pParent->GetClientRect(rcParent);
++		pParent->MapWindowPoints(this, rcParent);
++		if (rcParent.right < visibleRight)
++			visibleRight = rcParent.right;
++	}
++
++	std::vector<D2DList::Row> rows;
++	const int count = GetItemCount();
++	for (int nItem = GetTopIndex(); nItem >= 0 && nItem < count; ++nItem)
++	{
++		CRect rcItem;
++		GetItemRect(nItem, rcItem, LVIR_SELECTBOUNDS);
++		if (rcItem.top >= client.bottom)
++			break;
++		rows.emplace_back();
++		BuildRow(nItem, dc, visibleRight, rows.back());
++	}
++
++	const HFONT listFont = (HFONT)SendMessage(WM_GETFONT);
++	const D2DList::Font font = D2DList::FromGdiFont(listFont);
++	const D2DList::Font smallFont = D2DList::FromGdiFont(m_SmallFont ? m_SmallFont : listFont);
++
++	return m_gpu->Paint(m_hWnd, rows, font, smallFont,
++		CGetSetOptions::m_Theme.MainWindowBG(), CGetSetOptions::m_Theme.SearchTextHighlight());
++}
++
++// The same row layout as OnCustomdrawList, collected as data.
++void CQListCtrl::BuildRow(int nItem, CDC& dc, int visibleRight, D2DList::Row& row)
++{
++	CRect rcItem;
++	GetItemRect(nItem, rcItem, LVIR_SELECTBOUNDS);
++	row.rect = rcItem;
++
++	CString csText;
++	LPTSTR lpszText = csText.GetBufferSetLength(CGetSetOptions::m_bDescTextSize);
++	GetItemText(nItem, 0, lpszText, CGetSetOptions::m_bDescTextSize);
++	csText.ReleaseBuffer();
++
++	CString strSymbols;
++	const int nSymEnd = csText.Find('|');
++	if (nSymEnd >= 0)
++	{
++		strSymbols = csText.Left(nSymEnd);
++		csText = csText.Mid(nSymEnd + 1);
++	}
++
++	// Colours by state.
++	if (GetItemState(nItem, LVIS_SELECTED) & LVIS_SELECTED)
++	{
++		const bool focus = (GetSafeHwnd() == ::GetFocus());
++		row.back = focus ? CGetSetOptions::m_Theme.ListBoxSelectedBG() : CGetSetOptions::m_Theme.ListBoxSelectedNoFocusBG();
++		row.textColor = focus ? CGetSetOptions::m_Theme.ListBoxSelectedText() : CGetSetOptions::m_Theme.ListBoxSelectedNoFocusText();
++	}
++	else if ((nItem % 2) == 0)
++	{
++		row.back = CGetSetOptions::m_Theme.ListBoxOddRowsBG();
++		row.textColor = CGetSetOptions::m_Theme.ListBoxOddRowsText();
++	}
++	else
++	{
++		row.back = CGetSetOptions::m_Theme.ListBoxEvenRowsBG();
++		row.textColor = CGetSetOptions::m_Theme.ListBoxEvenRowsText();
++	}
++
++	CRect rcText = rcItem;
++	rcText.left += m_windowDpi->Scale(ROW_LEFT_BORDER);
++	rcText.top += m_windowDpi->Scale(1);
++	rcText.bottom -= m_windowDpi->Scale(1);
++
++	if (m_showIfClipWasPasted && strSymbols.Find(_T("<pasted>")) >= 0)
++	{
++		row.pasted = true;
++		CRect pastedRect(rcItem);
++		pastedRect.left++;
++		pastedRect.right = pastedRect.left + m_windowDpi->Scale(2);
++		row.pastedRect = pastedRect;
++		row.pastedColor = CGetSetOptions::m_Theme.ClipPastedColor();
++	}
++
++	const int firstTenNum = GetFirstTenNum(nItem);
++	const bool numbered = m_bShowTextForFirstTenHotKeys && firstTenNum >= 0;
++	rcText.left += m_windowDpi->Scale(numbered ? 12 : 3);
++
++	// Colour code preview.
++	SwatchCapture swatch;
++	m_swatchCapture = &swatch;
++	DrawCopiedColorCode(csText, rcText, NULL);
++	m_swatchCapture = nullptr;
++	if (swatch.found)
++	{
++		row.swatch = true;
++		row.swatchRect = swatch.rect;
++		row.swatchColor = swatch.color;
++		row.swatchAlpha = (BYTE)swatch.alpha;
++	}
++
++	// Thumbnail.
++	if (CGetSetOptions::m_bDrawThumbnail)
++	{
++		CClipFormatQListCtrl* format = GetItem_CF_DIB_ClipFormat(nItem);
++		if (format != NULL)
++		{
++			HGLOBAL smallImage = format->GetDibFittingToHeight(&dc, rcText.Height());
++			if (smallImage != NULL)
++			{
++				const BITMAPINFO* dib = (const BITMAPINFO*)GlobalLock(smallImage);
++				D2DList::Picture picture;
++				if (dib != NULL && D2DList::FromDib(dib, picture))
++				{
++					picture.x = rcText.left;
++					picture.y = rcText.top;
++					rcText.left += picture.w + 3;
++					row.pictures.push_back(std::move(picture));
++				}
++				GlobalUnlock(smallImage);
++			}
++		}
++		else if (csText.Find(_T("CF_DIB")) == 0)
++		{
++			rcText.left += rcText.Height();
++		}
++
++		if (CString(csText).Trim() == _T("CF_DIB"))
++			csText.Empty();
++	}
++
++	// Symbol icons.
++	auto addIcon = [&](CGdiImageDrawer& image)
++	{
++		Gdiplus::Bitmap* source = image.GdiBitmap();
++		if (source == NULL)
++			return;
++
++		D2DList::Picture picture;
++		picture.x = rcText.left;
++		picture.y = rcText.top;
++		picture.w = (int)source->GetWidth();
++		picture.h = (int)source->GetHeight();
++
++		Gdiplus::Rect area(0, 0, picture.w, picture.h);
++		Gdiplus::BitmapData data;
++		if (source->LockBits(&area, Gdiplus::ImageLockModeRead, PixelFormat32bppPARGB, &data) == Gdiplus::Ok)
++		{
++			picture.pixels.resize((size_t)picture.w * picture.h);
++			for (int y = 0; y < picture.h; ++y)
++				memcpy(&picture.pixels[(size_t)y * picture.w], (const BYTE*)data.Scan0 + y * data.Stride, picture.w * 4);
++			source->UnlockBits(&data);
++		}
++		rcText.left += picture.w + m_windowDpi->Scale(2);
++		row.pictures.push_back(std::move(picture));
++	};
++
++	const bool drawInGroupIcon = !(theApp.m_GroupID > 0 && strSymbols.Find(_T("<ingroup>")) >= 0);
++	if (strSymbols.Find(_T("<group>")) >= 0)
++		addIcon(m_groupFolder);
++	if (strSymbols.Find(_T("<noautodelete>")) >= 0)
++		addIcon(m_dontDeleteImage);
++	if (strSymbols.Find(_T("<shortcut>")) >= 0)
++		addIcon(m_shortCutImage);
++	if (drawInGroupIcon && strSymbols.Find(_T("<ingroup>")) >= 0)
++		addIcon(m_inFolderImage);
++	if (strSymbols.Find(_T("<sticky>")) >= 0)
++		addIcon(m_stickyImage);
++
++	// Text, direction and search highlight.
++	row.rtl = RtlText::Detect(csText, csText.GetLength()) == RtlText::DIR_RTL;
++	if (m_searchText.GetLength() > 0)
++	{
++		const COLORREF color = CGetSetOptions::m_Theme.SearchTextHighlight();
++		FindNoCaseAndInsert(csText, m_searchText, StrF(_T("\x01\x04 color='#%02x%02x%02x'\x02"), GetRValue(color), GetGValue(color), GetBValue(color)), _T("\x01\x03\x04\x02"), m_linesPerRow);
++	}
++	row.text = (LPCTSTR)csText;
++
++	if (row.rtl)
++	{
++		const int rightEdge = visibleRight - m_windowDpi->Scale(4);
++		if (rcText.right > rightEdge)
++			rcText.right = rightEdge;
++	}
++	row.textRect = rcText;
++
++	// Quick paste digit of the first ten rows.
++	if (numbered)
++	{
++		const int extra = m_showIfClipWasPasted ? 3 : 0;
++		CRect crHotKey = rcItem;
++		crHotKey.right = crHotKey.left + m_windowDpi->Scale(11);
++		crHotKey.left += m_windowDpi->Scale(1 + extra);
++		crHotKey.top += m_windowDpi->Scale(1 + extra);
++		row.number = firstTenNum % 10;
++		row.numberRect = crHotKey;
++		row.numberLineX = rcItem.left + m_windowDpi->Scale(8 + extra);
++		row.numberColor = CGetSetOptions::m_Theme.ListSmallQuickPasteIndexColor();
++	}
++}
 diff --git a/src/QListCtrl.h b/src/QListCtrl.h
-index 01ef076..e6e44be 100644
+index 01ef076..0cf3d86 100644
 --- a/src/QListCtrl.h
 +++ b/src/QListCtrl.h
-@@ -223,6 +223,9 @@ protected:
+@@ -3,6 +3,7 @@
+ 
+ #if _MSC_VER > 1000
+ #pragma once
++#include <memory>
+ #endif // _MSC_VER > 1000
+ // QListCtrl.h : header file
+ //
+@@ -73,6 +74,17 @@ public:
+ 
+ typedef CMap<long, long, CClipFormat, CClipFormat&> CMapIDtoCF;
+ 
++namespace D2DList { class Painter; struct Row; }	// D2DList.h
++
++// What DrawCopiedColorCode() found, when the GPU painter asks for it.
++struct SwatchCapture
++{
++	bool found = false;
++	CRect rect;
++	COLORREF color = 0;
++	int alpha = 255;
++};
++
+ class CQListCtrl : public CListCtrl
+ {
+ // Construction
+@@ -223,6 +235,15 @@ protected:
  public:
  	afx_msg void OnKillFocus(CWnd* pNewWnd);
  	afx_msg void OnMouseHWheel(UINT nFlags, short zDelta, CPoint pt);
++	std::unique_ptr<D2DList::Painter> m_gpu;	// null = paint with GDI
++	SwatchCapture* m_swatchCapture = nullptr;
++	bool UseGpu() const;
++	bool PaintWithGpu(CDC& dc);
++	void BuildRow(int nItem, CDC& dc, int visibleRight, D2DList::Row& row);
++	afx_msg void OnPaint();
 +	int m_hoverDelay = 0;		// tooltip delay in ms, 0 = default
 +	afx_msg BOOL OnToolTipPop(UINT id, NMHDR* pNMHDR, LRESULT* pResult);	// RTL tooltip reset
 +	afx_msg LRESULT OnLvmScroll(WPARAM wParam, LPARAM lParam);	// RTL repaint
@@ -852,21 +1837,22 @@ index 01ef076..e6e44be 100644
  
  /////////////////////////////////////////////////////////////////////////////
 diff --git a/src/QPasteWnd.cpp b/src/QPasteWnd.cpp
-index 08fedfc..42eecc5 100644
+index 08fedfc..69ebee4 100644
 --- a/src/QPasteWnd.cpp
 +++ b/src/QPasteWnd.cpp
-@@ -4,6 +4,10 @@
+@@ -4,6 +4,11 @@
  #include "stdafx.h"
  #include "..\Shared\Tokenizer.h"
  #include ".\qpastewnd.h"
 +#include "Squircle.h"	// smooth superellipse corners
++#include "WindowFade.h"	// open / close animation
 +
 +// Right-click menu toggle; outside all resource and dynamic command ranges.
 +#define ID_TRIM_COPIED_TEXT 0xBE00
  #include "ActionEnums.h"
  #include "CF_TextAggregator.h"
  #include "CF_UnicodeTextAggregator.h"
-@@ -101,6 +105,7 @@ BEGIN_MESSAGE_MAP(CQPasteWnd, CWndEx)
+@@ -101,6 +106,7 @@ BEGIN_MESSAGE_MAP(CQPasteWnd, CWndEx)
  	ON_WM_SETFOCUS()
  	ON_WM_KILLFOCUS()
  	ON_WM_ACTIVATE()
@@ -874,7 +1860,7 @@ index 08fedfc..42eecc5 100644
  	ON_COMMAND(ID_MENU_LINESPERROW_1, OnMenuLinesperrow1)
  	ON_COMMAND(ID_MENU_LINESPERROW_2, OnMenuLinesperrow2)
  	ON_COMMAND(ID_MENU_LINESPERROW_3, OnMenuLinesperrow3)
-@@ -525,6 +530,13 @@ int CQPasteWnd::OnCreate(LPCREATESTRUCT lpCreateStruct)
+@@ -525,6 +531,19 @@ int CQPasteWnd::OnCreate(LPCREATESTRUCT lpCreateStruct)
  
  	InvalidateNc();
  
@@ -885,10 +1871,16 @@ index 08fedfc..42eecc5 100644
 +		CGetSetOptions::GetProfileLong(_T("CornerExponent"), 40),
 +		CGetSetOptions::GetProfileLong(_T("ShadowStrength"), 100));
 +
++	// Open / close animation; durations in milliseconds, 0 = off.
++	WindowFade::Attach(m_hWnd,
++		CGetSetOptions::GetProfileLong(_T("OpenAnimationMs"), 150),
++		CGetSetOptions::GetProfileLong(_T("CloseAnimationMs"), 120),
++		m_DittoWindow.m_dpi.Scale((int)CGetSetOptions::GetProfileLong(_T("AnimationSlide"), 10)));
++
  	return 0;
  }
  
-@@ -741,6 +753,8 @@ void CQPasteWnd::MoveControls()
+@@ -741,6 +760,8 @@ void CQPasteWnd::MoveControls()
  		m_noSearchResultsStatic.ShowWindow(SW_HIDE);
  
  		m_lstHeader.MoveWindow(0, topOfListBox, cx + extraSize, cy - listBoxBottomOffset - topOfListBox + extraSize + 1);
@@ -897,7 +1889,7 @@ index 08fedfc..42eecc5 100644
  		
  		// Update modern scrollbar position and visibility (only if enabled)
  		if (CGetSetOptions::m_useModernScrollBar)
-@@ -1738,10 +1752,22 @@ void CQPasteWnd::ShowRightClickMenu()
+@@ -1738,10 +1759,22 @@ void CQPasteWnd::ShowRightClickMenu()
  			cmSubMenu->CheckMenuItem(ID_MENU_SHOWSTARREDCLIPS, MF_CHECKED);
  		}
  
@@ -1355,10 +2347,10 @@ index 0000000..78cedb7
 +}
 diff --git a/src/Squircle.h b/src/Squircle.h
 new file mode 100644
-index 0000000..b8b04bf
+index 0000000..ece4b3b
 --- /dev/null
 +++ b/src/Squircle.h
-@@ -0,0 +1,430 @@
+@@ -0,0 +1,451 @@
 +// Squircle.h - superellipse ("squircle") corners, a smooth border and a soft
 +// three-layer drop shadow for a popup window. Pure Win32, header-only: Squircle::Attach() and nothing else.
 +//
@@ -1638,6 +2630,13 @@ index 0000000..b8b04bf
 +        DeleteObject(ring);
 +    }
 +
++    // Sent by WindowFade.h after it changed the window's transparency.
++    inline UINT SyncMessage()
++    {
++        static const UINT message = RegisterWindowMessageW(L"DittoFrameSync");
++        return message;
++    }
++
 +    inline void UpdateRim(HWND w, State& st)
 +    {
 +        if (!st.rim)
@@ -1666,8 +2665,15 @@ index 0000000..b8b04bf
 +        const Margins m = ShadowMargins(dpi, st.shadow);
 +        const int width = s.w + m.left + m.right, height = s.h + m.top + m.bottom;
 +        const int left = rc.left - m.left, top = rc.top - m.top;
-+        if (s.w != st.rimW || s.h != st.rimH || dpi != st.rimDpi ||
-+            *st.color != st.rimColor || alpha != st.rimAlpha)
++        const bool same = s.w == st.rimW && s.h == st.rimH && dpi == st.rimDpi && *st.color == st.rimColor;
++        if (same && alpha != st.rimAlpha)
++        {
++            // Only the opacity changed (window animation): no new bitmap.
++            BLENDFUNCTION blend = { AC_SRC_OVER, 0, alpha, AC_SRC_ALPHA };
++            if (UpdateLayeredWindow(st.rim, NULL, NULL, NULL, NULL, NULL, 0, &blend, ULW_ALPHA))
++                st.rimAlpha = alpha;
++        }
++        else if (!same)
 +        {
 +            BITMAPINFO bi = {};
 +            bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
@@ -1704,6 +2710,11 @@ index 0000000..b8b04bf
 +    inline LRESULT CALLBACK Proc(HWND w, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR data)
 +    {
 +        State* st = (State*)data;
++        if (msg == SyncMessage())
++        {
++            UpdateRim(w, *st);
++            return 0;
++        }
 +        switch (msg)
 +        {
 +        case WM_MOVING:
@@ -1718,6 +2729,7 @@ index 0000000..b8b04bf
 +            break;
 +
 +        case WM_NCDESTROY:
++            RemovePropW(w, L"DittoRim");
 +            RemoveWindowSubclass(w, Proc, id);
 +            if (st->rim && IsWindow(st->rim))
 +                DestroyWindow(st->rim);
@@ -1785,6 +2797,7 @@ index 0000000..b8b04bf
 +            delete st;
 +            return;
 +        }
++        SetPropW(w, L"DittoRim", st->rim);      // lets the fade include the shadow
 +        ApplyRegion(w, *st);
 +        UpdateRim(w, *st);
 +    }
@@ -1882,3 +2895,354 @@ index 08c6d68..95b5605 100644
  	void SaveWindowSize();
  	CString m_mouseDownOnLink;
  
+diff --git a/src/WindowFade.h b/src/WindowFade.h
+new file mode 100644
+index 0000000..0718df2
+--- /dev/null
++++ b/src/WindowFade.h
+@@ -0,0 +1,345 @@
++// WindowFade.h - open / close animation for a popup window. Pure Win32.
++//
++// Call Attach() once; every ShowWindow / hide of the window is then animated,
++// without changing the code that shows or hides it.
++//   Open:  the window fades in and slides up a few pixels.
++//   Close: a picture of the window (with its shadow) fades out on its own
++//          thread, while the real window is hidden at once - so pasting is
++//          not delayed by the animation.
++// Frames are paced by DwmFlush(), one per screen refresh (60 Hz = 16.7 ms),
++// and the progress comes from the clock, so the duration is exact.
++#pragma once
++
++#include <windows.h>
++#include <commctrl.h>
++#include <dwmapi.h>
++#include <process.h>
++
++#ifdef _MSC_VER
++#pragma comment(lib, "comctl32.lib")
++#pragma comment(lib, "dwmapi.lib")
++#endif
++
++namespace WindowFade
++{
++    struct State
++    {
++        int openMs, closeMs, slide;
++        bool pending, running;      // open animation requested / in progress
++        bool slideActive;
++        BYTE target;                // the window's own transparency
++        LONG generation;            // ignores frames of an older animation
++        LONGLONG start;
++        POINT base, last;
++    };
++
++    inline double Now()
++    {
++        static LARGE_INTEGER freq = {};
++        if (!freq.QuadPart) QueryPerformanceFrequency(&freq);
++        LARGE_INTEGER t;
++        QueryPerformanceCounter(&t);
++        return (double)t.QuadPart * 1000.0 / (double)freq.QuadPart;
++    }
++
++    // Fast at the start, soft landing.
++    inline double EaseOut(double t)
++    {
++        const double u = 1.0 - (t < 0 ? 0 : (t > 1 ? 1 : t));
++        return 1.0 - u * u * u;
++    }
++
++    inline void WaitFrame()
++    {
++        const double before = Now();
++        DwmFlush();
++        if (Now() - before < 2.0)   // no compositor pacing: pace ourselves
++            Sleep(8);
++    }
++
++    inline UINT FrameMessage()
++    {
++        static const UINT message = RegisterWindowMessageW(L"DittoFadeFrame");
++        return message;
++    }
++
++    inline UINT SyncMessage() { return RegisterWindowMessageW(L"DittoFrameSync"); }
++
++    inline void SetAlpha(HWND w, BYTE a)
++    {
++        SetLayeredWindowAttributes(w, 0, a, LWA_ALPHA);
++        SendMessageW(w, SyncMessage(), 0, 0);       // the shadow follows
++    }
++
++    // ---------------------------------------------------------- frame clock
++    struct Clock { HWND window; LONG generation; int ms; };
++
++    inline unsigned __stdcall ClockThread(void* param)
++    {
++        const Clock c = *(Clock*)param;
++        delete (Clock*)param;
++        const double end = Now() + c.ms + 50;
++        while (Now() < end)
++        {
++            WaitFrame();
++            if (!PostMessageW(c.window, FrameMessage(), (WPARAM)c.generation, 0))
++                break;
++        }
++        return 0;
++    }
++
++    inline bool StartClock(HWND w, LONG generation, int ms)
++    {
++        Clock* c = new Clock{ w, generation, ms };
++        const HANDLE thread = (HANDLE)_beginthreadex(NULL, 0, ClockThread, c, 0, NULL);
++        if (!thread) { delete c; return false; }
++        CloseHandle(thread);
++        return true;
++    }
++
++    // ---------------------------------------------------------- close picture
++    struct Ghost { RECT rect; HBITMAP picture; int ms; HANDLE shown; };
++
++    inline unsigned __stdcall GhostThread(void* param)
++    {
++        const Ghost g = *(Ghost*)param;
++        delete (Ghost*)param;
++        const int w = g.rect.right - g.rect.left, h = g.rect.bottom - g.rect.top;
++
++        HWND ghost = CreateWindowExW(
++            WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
++            L"Static", L"", WS_POPUP, g.rect.left, g.rect.top, w, h, NULL, NULL, NULL, NULL);
++        HDC screen = GetDC(NULL);
++        HDC mem = CreateCompatibleDC(screen);
++        HGDIOBJ old = SelectObject(mem, g.picture);
++        POINT dst = { g.rect.left, g.rect.top }, src = { 0, 0 };
++        SIZE size = { w, h };
++        BLENDFUNCTION blend = { AC_SRC_OVER, 0, 255, 0 };
++        const bool ok = ghost &&
++            UpdateLayeredWindow(ghost, screen, &dst, &size, mem, &src, 0, &blend, ULW_ALPHA);
++        if (ok)
++        {
++            ShowWindow(ghost, SW_SHOWNOACTIVATE);
++            DwmFlush();
++        }
++        SetEvent(g.shown);              // now the real window may disappear
++
++        const double start = Now();
++        while (ok)
++        {
++            const double t = (Now() - start) / g.ms;
++            if (t >= 1.0)
++                break;
++            blend.SourceConstantAlpha = (BYTE)(255.0 * (1.0 - EaseOut(t)) + 0.5);
++            UpdateLayeredWindow(ghost, NULL, NULL, NULL, NULL, NULL, 0, &blend, ULW_ALPHA);
++            MSG msg;
++            while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE))
++                DispatchMessageW(&msg);
++            WaitFrame();
++        }
++
++        if (ghost) DestroyWindow(ghost);
++        SelectObject(mem, old);
++        DeleteDC(mem);
++        ReleaseDC(NULL, screen);
++        DeleteObject(g.picture);
++        CloseHandle(g.shown);
++        return 0;
++    }
++
++    // Photographs the window (and shadow) and starts the fading picture.
++    inline void StartGhost(HWND w, int ms)
++    {
++        RECT rect;
++        GetWindowRect(w, &rect);
++        const HWND rim = (HWND)GetPropW(w, L"DittoRim");
++        if (rim && IsWindowVisible(rim))
++        {
++            RECT r;
++            GetWindowRect(rim, &r);
++            UnionRect(&rect, &rect, &r);
++        }
++        const int width = rect.right - rect.left, height = rect.bottom - rect.top;
++        if (width <= 0 || height <= 0)
++            return;
++
++        HDC screen = GetDC(NULL);
++        HDC mem = CreateCompatibleDC(screen);
++        HBITMAP picture = CreateCompatibleBitmap(screen, width, height);
++        HGDIOBJ old = SelectObject(mem, picture);
++        const BOOL copied = BitBlt(mem, 0, 0, width, height, screen, rect.left, rect.top, SRCCOPY | CAPTUREBLT);
++        SelectObject(mem, old);
++        DeleteDC(mem);
++        ReleaseDC(NULL, screen);
++
++        HANDLE shown = copied ? CreateEventW(NULL, TRUE, FALSE, NULL) : NULL;
++        HANDLE shownForUs = NULL;
++        if (!shown || !DuplicateHandle(GetCurrentProcess(), shown, GetCurrentProcess(), &shownForUs, 0, FALSE, DUPLICATE_SAME_ACCESS))
++        {
++            if (shown) CloseHandle(shown);
++            DeleteObject(picture);
++            return;
++        }
++        Ghost* g = new Ghost{ rect, picture, ms, shown };
++        const HANDLE thread = (HANDLE)_beginthreadex(NULL, 0, GhostThread, g, 0, NULL);
++        if (!thread)
++        {
++            delete g;
++            DeleteObject(picture);
++            CloseHandle(shown);
++        }
++        else
++        {
++            CloseHandle(thread);
++            // Wait (at most 200 ms) until the picture is on screen, serving
++            // sent messages meanwhile so that the two threads cannot deadlock.
++            const DWORD until = GetTickCount() + 200;
++            while (MsgWaitForMultipleObjects(1, &shownForUs, FALSE, 50, QS_SENDMESSAGE) != WAIT_OBJECT_0 &&
++                   (LONG)(until - GetTickCount()) > 0)
++            {
++                MSG msg;
++                PeekMessageW(&msg, NULL, 0, 0, PM_NOREMOVE);
++            }
++        }
++        CloseHandle(shownForUs);
++    }
++
++    // ------------------------------------------------------------- the window
++    inline void Finish(HWND w, State& st)
++    {
++        st.pending = st.running = false;
++        ++st.generation;
++        SetAlpha(w, st.target);
++    }
++
++    inline void Step(HWND w, State& st)
++    {
++        const double t = (Now() - (double)st.start) / st.openMs;
++        const double e = EaseOut(t);
++        if (st.slideActive)
++        {
++            RECT rc;
++            GetWindowRect(w, &rc);
++            if (rc.left != st.last.x || rc.top != st.last.y)
++                st.slideActive = false;             // someone else moved it
++            else
++            {
++                const int y = st.base.y + (int)((1.0 - e) * st.slide + 0.5);
++                SetWindowPos(w, NULL, st.base.x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
++                st.last.x = st.base.x;
++                st.last.y = y;
++            }
++        }
++        SetAlpha(w, (BYTE)(st.target * e + 0.5));
++        if (t >= 1.0)
++            Finish(w, st);
++    }
++
++    // First frame: remember where the window belongs, then start the clock.
++    inline void Begin(HWND w, State& st)
++    {
++        st.pending = false;
++        if (!IsWindowVisible(w) || IsIconic(w))
++        {
++            Finish(w, st);
++            return;
++        }
++        RECT rc;
++        GetWindowRect(w, &rc);
++        st.base.x = rc.left;
++        st.base.y = rc.top;
++        st.slideActive = st.slide > 0;
++        st.last = st.base;
++        st.running = true;
++        st.start = (LONGLONG)Now();
++        if (st.slideActive)
++        {
++            st.last.y = st.base.y + st.slide;
++            SetWindowPos(w, NULL, st.base.x, st.last.y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
++        }
++        RedrawWindow(w, NULL, NULL, RDW_UPDATENOW | RDW_ALLCHILDREN);
++        if (!StartClock(w, st.generation, st.openMs))
++            Finish(w, st);
++    }
++
++    // Puts a half-open window in its final place (before hiding or dragging).
++    inline void Settle(HWND w, State& st)
++    {
++        if (!st.pending && !st.running)
++            return;
++        RECT rc;
++        GetWindowRect(w, &rc);
++        const bool ours = st.running && st.slideActive && rc.left == st.last.x && rc.top == st.last.y;
++        st.slideActive = false;
++        Finish(w, st);
++        if (ours)
++            SetWindowPos(w, NULL, st.base.x, st.base.y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
++    }
++
++    inline LRESULT CALLBACK Proc(HWND w, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR data)
++    {
++        State* st = (State*)data;
++        if (msg == FrameMessage())
++        {
++            if (st->running && (LONG)wp == st->generation)
++                Step(w, *st);
++            else if (st->pending && (LONG)wp == -1)
++                Begin(w, *st);
++            return 0;
++        }
++
++        if (msg == WM_WINDOWPOSCHANGING)
++        {
++            const WINDOWPOS* pos = (const WINDOWPOS*)lp;
++            if ((pos->flags & SWP_SHOWWINDOW) && !IsWindowVisible(w) && st->openMs > 0 && !st->pending)
++            {
++                // Make it invisible before it appears.
++                const LONG_PTR style = GetWindowLongPtrW(w, GWL_EXSTYLE);
++                BYTE alpha = 255;
++                DWORD flags = 0;
++                if (!(style & WS_EX_LAYERED))
++                    SetWindowLongPtrW(w, GWL_EXSTYLE, style | WS_EX_LAYERED);
++                else if (!GetLayeredWindowAttributes(w, NULL, &alpha, &flags) || !(flags & LWA_ALPHA))
++                    alpha = 255;
++                st->target = alpha;
++                st->pending = true;
++                SetAlpha(w, 0);
++            }
++            else if ((pos->flags & SWP_HIDEWINDOW) && IsWindowVisible(w))
++            {
++                if (st->pending || st->running)
++                    Settle(w, *st);
++                if (st->closeMs > 0 && !IsIconic(w))
++                    StartGhost(w, st->closeMs);
++            }
++        }
++        else if (msg == WM_ENTERSIZEMOVE)
++            Settle(w, *st);
++        else if (msg == WM_NCDESTROY)
++        {
++            RemoveWindowSubclass(w, Proc, id);
++            delete st;
++            return DefSubclassProc(w, msg, wp, lp);
++        }
++
++        const LRESULT result = DefSubclassProc(w, msg, wp, lp);
++
++        if (msg == WM_WINDOWPOSCHANGED && st->pending && (((const WINDOWPOS*)lp)->flags & SWP_SHOWWINDOW))
++            PostMessageW(w, FrameMessage(), (WPARAM)-1, 0);     // after the caller is done
++        return result;
++    }
++
++    // ms = 0 turns that animation off. slide is in pixels (0 = fade only).
++    inline void Attach(HWND w, int openMs, int closeMs, int slide)
++    {
++        if (openMs <= 0 && closeMs <= 0)
++            return;
++        State* st = new State();
++        st->openMs = openMs > 2000 ? 2000 : openMs;
++        st->closeMs = closeMs > 2000 ? 2000 : closeMs;
++        st->slide = slide < 0 ? 0 : (slide > 100 ? 100 : slide);
++        st->target = 255;
++        if (!SetWindowSubclass(w, Proc, 2, (DWORD_PTR)st))
++            delete st;
++    }
++}
