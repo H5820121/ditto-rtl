@@ -604,10 +604,10 @@ index 577fbff..844022f 100644
  					m_dwLastCopy = dwNow;
 diff --git a/src/D2DList.h b/src/D2DList.h
 new file mode 100644
-index 0000000..7ff39f0
+index 0000000..7d7ef74
 --- /dev/null
 +++ b/src/D2DList.h
-@@ -0,0 +1,399 @@
+@@ -0,0 +1,451 @@
 +// D2DList.h - draws the rows of the clip list with Direct2D / DirectWrite
 +// (GPU) instead of GDI. Header-only; no MFC.
 +//
@@ -755,6 +755,41 @@ index 0000000..7ff39f0
 +        return D2D1::RectF((float)r.left, (float)r.top, (float)r.right, (float)r.bottom);
 +    }
 +
++    // A left-to-right, non-wrapping format with the line metrics GDI would use.
++    inline IDWriteTextFormat* CreateFormat(IDWriteFactory* write, const Font& wanted, bool* substituted)
++    {
++        LOGFONTW lf = {};
++        lstrcpynW(lf.lfFaceName, wanted.family.c_str(), LF_FACESIZE);
++        lf.lfWeight = wanted.weight;
++        lf.lfItalic = wanted.italic;
++        lf.lfHeight = -(LONG)wanted.size;
++        lf.lfCharSet = DEFAULT_CHARSET;
++        DWriteFont::Face face;
++        if (!DWriteFont::FromGdi(write, lf, face))
++        {
++            face.family = wanted.family;
++            face.weight = (DWRITE_FONT_WEIGHT)wanted.weight;
++            if (substituted) *substituted = true;
++        }
++        IDWriteTextFormat* format = NULL;
++        const HRESULT made = write->CreateTextFormat(face.family.c_str(), face.collection,
++            face.weight, face.style, face.stretch, wanted.size > 1 ? wanted.size : 12.0f, L"", &format);
++        DWriteFont::Free(face.collection);          // the format keeps its own reference
++        if (FAILED(made))
++            return NULL;
++        format->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
++        format->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM,
++                               (float)wanted.lineHeight, (float)wanted.ascent);
++        return format;
++    }
++
++    inline std::wstring Failure(const wchar_t* what, HRESULT hr)
++    {
++        wchar_t text[96];
++        wsprintfW(text, L"%s (0x%08X)", what, (unsigned)hr);
++        return text;
++    }
++
 +    class Painter
 +    {
 +    public:
@@ -769,6 +804,10 @@ index 0000000..7ff39f0
 +            Release(m_write);
 +            Release(m_factory);
 +        }
++
++        void SetGrayscale(bool on) { m_grayscale = on; }
++        const std::wstring& Error() const { return m_error; }   // why Paint() failed
++        const std::wstring& Note() const { return m_note; }     // partial fallback
 +
 +        // Paints the whole client area. Returns false if Direct2D cannot be
 +        // used; the caller then goes back to GDI.
@@ -788,13 +827,26 @@ index 0000000..7ff39f0
 +            {
 +                // 96 DPI: one Direct2D unit is one pixel. IMMEDIATELY: never
 +                // block the UI thread waiting for the screen refresh.
-+                const HRESULT hr = m_factory->CreateHwndRenderTarget(
-+                    D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_DEFAULT,
-+                        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE), 96.0f, 96.0f),
-+                    D2D1::HwndRenderTargetProperties(window, size, D2D1_PRESENT_OPTIONS_IMMEDIATELY),
-+                    &m_target);
++                // Ask for the graphics card first, so that a silent software
++                // fallback can be reported.
++                HRESULT hr = E_FAIL;
++                const D2D1_RENDER_TARGET_TYPE types[] = {
++                    D2D1_RENDER_TARGET_TYPE_HARDWARE, D2D1_RENDER_TARGET_TYPE_DEFAULT };
++                for (int i = 0; i < 2 && FAILED(hr); ++i)
++                {
++                    hr = m_factory->CreateHwndRenderTarget(
++                        D2D1::RenderTargetProperties(types[i],
++                            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE), 96.0f, 96.0f),
++                        D2D1::HwndRenderTargetProperties(window, size, D2D1_PRESENT_OPTIONS_IMMEDIATELY),
++                        &m_target);
++                    if (SUCCEEDED(hr) && i == 1)
++                        m_note = L"Direct2D: no hardware acceleration, drawing in software";
++                }
 +                if (FAILED(hr))
++                {
++                    m_error = Failure(L"Direct2D: CreateHwndRenderTarget failed", hr);
 +                    return false;
++                }
 +                m_window = window;
 +            }
 +            else
@@ -813,6 +865,8 @@ index 0000000..7ff39f0
 +                InvalidateRect(window, NULL, FALSE);
 +                return true;
 +            }
++            if (FAILED(hr))
++                m_error = Failure(L"Direct2D: drawing failed", hr);
 +            return SUCCEEDED(hr);
 +        }
 +
@@ -823,7 +877,8 @@ index 0000000..7ff39f0
 +            ID2D1SolidColorBrush* hit = NULL;
 +            rt->BeginDraw();
 +            rt->Clear(Color(clear));
-+            rt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE);
++            rt->SetTextAntialiasMode(m_grayscale ? D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE
++                                                 : D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE);
 +            rt->SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);     // crisp rectangles
 +
 +            if (SUCCEEDED(rt->CreateSolidColorBrush(Color(0), &brush)) &&
@@ -839,11 +894,18 @@ index 0000000..7ff39f0
 +
 +        bool Factories()
 +        {
-+            if (!m_factory && FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, &m_factory)))
++            HRESULT hr;
++            if (!m_factory && FAILED(hr = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, &m_factory)))
++            {
++                m_error = Failure(L"Direct2D: not available", hr);
 +                return false;
-+            if (!m_write && FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED,
++            }
++            if (!m_write && FAILED(hr = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED,
 +                    __uuidof(IDWriteFactory), reinterpret_cast<IUnknown**>(&m_write))))
++            {
++                m_error = Failure(L"DirectWrite: not available", hr);
 +                return false;
++            }
 +            return true;
 +        }
 +
@@ -860,27 +922,15 @@ index 0000000..7ff39f0
 +            if (format && wanted == have)
 +                return true;
 +            Release(format);
-+
-+            LOGFONTW lf = {};
-+            lstrcpynW(lf.lfFaceName, wanted.family.c_str(), LF_FACESIZE);
-+            lf.lfWeight = wanted.weight;
-+            lf.lfItalic = wanted.italic;
-+            lf.lfHeight = -(LONG)wanted.size;
-+            lf.lfCharSet = DEFAULT_CHARSET;
-+            DWriteFont::Face face;
-+            if (!DWriteFont::FromGdi(m_write, lf, face))
++            bool substituted = false;
++            format = CreateFormat(m_write, wanted, &substituted);
++            if (!format)
 +            {
-+                face.family = wanted.family;
-+                face.weight = (DWRITE_FONT_WEIGHT)wanted.weight;
-+            }
-+            const HRESULT made = m_write->CreateTextFormat(face.family.c_str(), face.collection,
-+                face.weight, face.style, face.stretch, wanted.size > 1 ? wanted.size : 12.0f, L"", &format);
-+            DWriteFont::Free(face.collection);      // the format keeps its own reference
-+            if (FAILED(made))
++                m_error = L"DirectWrite: CreateTextFormat failed for font \"" + wanted.family + L"\"";
 +                return false;
-+            format->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-+            format->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM,
-+                                   (float)wanted.lineHeight, (float)wanted.ascent);
++            }
++            if (substituted)
++                m_note = L"DirectWrite: font not found, using a substitute: \"" + wanted.family + L"\"";
 +            have = wanted;
 +            return true;
 +        }
@@ -1004,6 +1054,8 @@ index 0000000..7ff39f0
 +        IDWriteTextFormat* m_format = NULL;
 +        IDWriteTextFormat* m_smallFormat = NULL;
 +        Font m_font, m_smallFont;
++        bool m_grayscale = false;
++        std::wstring m_error, m_note;
 +        HWND m_window = NULL;
 +    };
 +}
@@ -1270,6 +1322,105 @@ index 0000000..edadb51
 +        return found;
 +    }
 +}
+diff --git a/src/DittoWindow.cpp b/src/DittoWindow.cpp
+index 2d61983..84499c3 100644
+--- a/src/DittoWindow.cpp
++++ b/src/DittoWindow.cpp
+@@ -1,5 +1,6 @@
+ #include "stdafx.h"
+ #include ".\dittowindow.h"
++#include "MacCaption.h"	// macOS-style close button and centred title
+ #include "CP_Main.h"
+ #include "Options.h"
+ #include <ShellScalingAPI.h>
+@@ -400,6 +401,48 @@ void CDittoWindow::DoNcPaint(CWnd *pWnd)
+ 	}
+ 
+ 
++	if (m_macStyle && m_captionPosition == CAPTION_TOP)
++	{
++		CRect caption(rcBorder.left, rcBorder.top, rcBorder.right, m_captionBorderWidth);
++		::FillRect(dc, &caption, CBrush(m_CaptionColorLeft));
++
++		// Close circle on the left; the other buttons stay on the right,
++		// closing the gap the close button left there.
++		int usedLeft = 0;
++		if (m_bDrawClose)
++		{
++			m_crCloseBT.SetRect(m_dpi.Scale(8), caption.top, m_dpi.Scale(28), caption.bottom);
++			usedLeft = m_crCloseBT.right;
++		}
++		int slot = 0, usedRight = 0;
++		auto place = [&](bool drawn, CRect& button)
++		{
++			if (!drawn)
++				return;
++			const int left = rcBorder.right - IndexToPos(slot++, true);
++			button.SetRect(left, caption.top, left + widthHeight, caption.bottom);
++			usedRight = rcBorder.right - left;
++		};
++		place(m_bDrawChevron, m_crChevronBT);
++		place(m_bDrawMaximize, m_crMaximizeBT);
++		place(m_bDrawMinimize, m_crMinimizeBT);
++
++		CString title = m_customWindowTitle;
++		if (m_useCustomWindowTitle == false)
++			pWnd->GetWindowText(title);
++
++		// Centred over the WHOLE window: reserve the same room on both sides.
++		const int reserve = max(usedLeft, usedRight + m_dpi.Scale(2));
++		MacCaption::DrawTitle(dc, caption, reserve, title, m_HorFont, m_CaptionTextColor,
++			m_CaptionColorLeft, m_grayscaleText);
++
++		DrawChevronBtn(dc, pWnd);
++		DrawCloseBtn(dc, pWnd);
++		DrawMaximizeBtn(dc, pWnd);
++		DrawMinimizeBtn(dc, pWnd);
++		return;
++	}
++
+ 	HBRUSH leftColor = CreateSolidBrush(m_CaptionColorLeft);
+ 	HBRUSH rightColor = CreateSolidBrush(m_CaptionColorRight);	
+ 
+@@ -488,7 +531,14 @@ void CDittoWindow::DrawCloseBtn(CWindowDC &dc, CWnd *pWnd)
+ 	{
+ 		return;
+ 	}
+-	
++
++	if (m_macStyle)
++	{
++		MacCaption::DrawClose(dc, m_crCloseBT, m_CaptionColorLeft, m_bMouseOverClose != 0,
++			m_bMouseDownOnClose != 0, m_dpi.GetDPI());
++		return;
++	}
++
+ 	m_closeButton.Draw(&dc, m_dpi, pWnd, m_crCloseBT, m_bMouseOverClose, m_bMouseDownOnClose);
+ }
+ 
+@@ -728,7 +778,8 @@ void CDittoWindow::SetCaptionOn(CWnd *pWnd, int nPos, bool bOnstartup, int capti
+ 
+ 	SetTitleTextHeight(pWnd);
+ 
+-	m_captionPosition = nPos;
++	// A centred title and a button on the left need a horizontal caption.
++	m_captionPosition = m_macStyle ? CAPTION_TOP : nPos;
+ 
+ 	int oldWidth = m_captionBorderWidth;
+ 	m_captionBorderWidth = m_dpi.Scale(captionSize);	
+diff --git a/src/DittoWindow.h b/src/DittoWindow.h
+index 44ce86a..0e879e5 100644
+--- a/src/DittoWindow.h
++++ b/src/DittoWindow.h
+@@ -94,4 +94,8 @@ public:
+ 
+ 
+ 	CDPI m_dpi;
++
++	// "MacStyle": red close circle on the left, title centred, caption on top.
++	bool m_macStyle = false;
++	bool m_grayscaleText = false;
+ };
 diff --git a/src/GdiImageDrawer.h b/src/GdiImageDrawer.h
 index 6e5ebe6..d8d9264 100644
 --- a/src/GdiImageDrawer.h
@@ -1283,6 +1434,50 @@ index 6e5ebe6..d8d9264 100644
  	UINT ImageHeight() { return m_pStdImage->m_pBitmap->GetHeight(); }
  
  	void Reset();
+diff --git a/src/GpuWarning.h b/src/GpuWarning.h
+new file mode 100644
+index 0000000..cca5816
+--- /dev/null
++++ b/src/GpuWarning.h
+@@ -0,0 +1,38 @@
++// GpuWarning.h - tells the user, once per reason, why GPU drawing is not (or
++// only partly) used. The box runs on its own thread, so it never blocks or
++// re-enters the painting code.
++#pragma once
++
++#include <windows.h>
++#include <process.h>
++#include <set>
++#include <string>
++
++namespace GpuWarning
++{
++    inline unsigned __stdcall BoxThread(void* param)
++    {
++        std::wstring* text = (std::wstring*)param;
++        MessageBoxW(NULL, text->c_str(), L"Ditto - GPU", MB_OK | MB_ICONWARNING |
++            MB_SETFOREGROUND | MB_TOPMOST | MB_RTLREADING | MB_RIGHT);
++        delete text;
++        return 0;
++    }
++
++    // Call from the UI thread. Returns true if a box was opened.
++    inline bool Show(const std::wstring& reason)
++    {
++        static std::set<std::wstring> shown;
++        if (!shown.insert(reason).second)
++            return false;
++        std::wstring* text = new std::wstring(reason);
++        const HANDLE thread = (HANDLE)_beginthreadex(NULL, 0, BoxThread, text, 0, NULL);
++        if (!thread)
++        {
++            delete text;
++            return false;
++        }
++        CloseHandle(thread);
++        return true;
++    }
++}
 diff --git a/src/HoverDelay.h b/src/HoverDelay.h
 new file mode 100644
 index 0000000..679bcb6
@@ -1338,21 +1533,219 @@ index 0000000..679bcb6
 +        EnumThreadWindows(GetCurrentThreadId(), Apply, (LPARAM)&request);
 +    }
 +}
+diff --git a/src/MacCaption.h b/src/MacCaption.h
+new file mode 100644
+index 0000000..4bba0f5
+--- /dev/null
++++ b/src/MacCaption.h
+@@ -0,0 +1,191 @@
++// MacCaption.h - macOS-style close button and centred window title for the
++// caption's GDI device context. The title is drawn with Direct2D / DirectWrite
++// (GDI if unavailable); the button is rendered by supersampling.
++#pragma once
++
++#include <windows.h>
++#include <d2d1.h>
++#include <math.h>
++#include "D2DList.h"    // font conversion and CreateFormat()
++
++namespace MacCaption
++{
++    // Factories live for the whole process (never released on purpose: the
++    // order of DLL unloading at exit is not ours to control).
++    struct Tools
++    {
++        ID2D1Factory* factory = NULL;
++        IDWriteFactory* write = NULL;
++        ID2D1DCRenderTarget* target = NULL;
++    };
++
++    inline Tools& Get()
++    {
++        static Tools t;
++        if (!t.factory)
++            D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, &t.factory);
++        if (!t.write)
++            DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
++                                reinterpret_cast<IUnknown**>(&t.write));
++        if (t.factory && !t.target)
++        {
++            const D2D1_RENDER_TARGET_PROPERTIES properties = D2D1::RenderTargetProperties(
++                D2D1_RENDER_TARGET_TYPE_DEFAULT,
++                D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE), 96.0f, 96.0f);
++            t.factory->CreateDCRenderTarget(&properties, &t.target);
++        }
++        return t;
++    }
++
++    inline ID2D1DCRenderTarget* Begin(HDC dc, const RECT& area, COLORREF back)
++    {
++        Tools& t = Get();
++        if (!t.target || area.right <= area.left || area.bottom <= area.top ||
++            FAILED(t.target->BindDC(dc, &area)))
++            return NULL;
++        t.target->BeginDraw();                  // coordinates are now local
++        t.target->Clear(D2DList::Color(back));
++        return t.target;
++    }
++
++    inline void End()
++    {
++        Tools& t = Get();
++        if (t.target->EndDraw() == (HRESULT)D2DERR_RECREATE_TARGET)
++            D2DList::Release(t.target);
++    }
++
++    // Distance from a point to the segment (ax,ay)-(bx,by).
++    inline double SegmentDistance(double x, double y, double ax, double ay, double bx, double by)
++    {
++        const double dx = bx - ax, dy = by - ay;
++        double t = ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy);
++        t = t < 0 ? 0 : (t > 1 ? 1 : t);
++        const double px = x - ax - t * dx, py = y - ay - t * dy;
++        return sqrt(px * px + py * py);
++    }
++
++    // The red "traffic light": shows a cross on hover, darkens when pressed.
++    // Every pixel is computed from 8 x 8 samples, so the edge is equally smooth
++    // on every graphics driver.
++    inline void DrawClose(HDC dc, const RECT& area, COLORREF back, bool hover, bool down, int dpi)
++    {
++        const int w = area.right - area.left, h = area.bottom - area.top;
++        if (w <= 0 || h <= 0 || w > 512 || h > 512)
++            return;
++
++        const double k = dpi / 96.0;
++        double diameter = 13.0 * k;
++        if (diameter > h - 2) diameter = h - 2;
++        const double radius = diameter / 2, cx = w / 2.0, cy = h / 2.0;
++        const double rimWidth = 0.75 * k, cross = radius * 0.45, halfStroke = 0.65 * k;
++
++        const COLORREF fill = down ? RGB(0xBF, 0x49, 0x42) : RGB(0xFF, 0x5F, 0x57);
++        const COLORREF rim = down ? RGB(0xA1, 0x37, 0x31) : RGB(0xE0, 0x44, 0x3E);
++        const COLORREF glyph = RGB(0x4D, 0x00, 0x00);
++
++        BITMAPINFO bi = {};
++        bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
++        bi.bmiHeader.biWidth = w;
++        bi.bmiHeader.biHeight = -h;
++        bi.bmiHeader.biPlanes = 1;
++        bi.bmiHeader.biBitCount = 32;
++        DWORD* bits = NULL;
++        HDC mem = CreateCompatibleDC(dc);
++        HBITMAP bmp = CreateDIBSection(mem, &bi, DIB_RGB_COLORS, (void**)&bits, NULL, 0);
++        if (bmp)
++        {
++            HGDIOBJ old = SelectObject(mem, bmp);
++            const int n = 8;
++            for (int y = 0; y < h; ++y)
++                for (int x = 0; x < w; ++x)
++                {
++                    int r = 0, g = 0, b = 0;
++                    for (int j = 0; j < n; ++j)
++                        for (int i = 0; i < n; ++i)
++                        {
++                            const double px = x + (i + 0.5) / n, py = y + (j + 0.5) / n;
++                            const double dist = sqrt((px - cx) * (px - cx) + (py - cy) * (py - cy));
++                            COLORREF c = back;
++                            if (dist <= radius)
++                            {
++                                c = (dist > radius - rimWidth) ? rim : fill;
++                                if ((hover || down) &&
++                                    (SegmentDistance(px, py, cx - cross, cy - cross, cx + cross, cy + cross) <= halfStroke ||
++                                     SegmentDistance(px, py, cx - cross, cy + cross, cx + cross, cy - cross) <= halfStroke))
++                                    c = glyph;
++                            }
++                            r += GetRValue(c);
++                            g += GetGValue(c);
++                            b += GetBValue(c);
++                        }
++                    bits[y * w + x] = ((DWORD)((r + n * n / 2) / (n * n)) << 16) |
++                                      ((DWORD)((g + n * n / 2) / (n * n)) << 8) |
++                                       (DWORD)((b + n * n / 2) / (n * n));
++                }
++            BitBlt(dc, area.left, area.top, w, h, mem, 0, 0, SRCCOPY);
++            SelectObject(mem, old);
++            DeleteObject(bmp);
++        }
++        DeleteDC(mem);
++    }
++
++    // Title centred in the caption; 'reserve' pixels stay free on EACH side.
++    inline void DrawTitle(HDC dc, const RECT& caption, int reserve, const wchar_t* title, HFONT font,
++                          COLORREF text, COLORREF back, bool grayscale)
++    {
++        RECT area = caption;
++        area.left += reserve;
++        area.right -= reserve;
++        if (area.right <= area.left || !title || !*title)
++            return;
++
++        static IDWriteTextFormat* format = NULL;
++        static D2DList::Font have;
++        const D2DList::Font wanted = D2DList::FromGdiFont(font);
++        Tools& t = Get();
++        if (t.write && (!format || !(wanted == have)))
++        {
++            D2DList::Release(format);
++            format = D2DList::CreateFormat(t.write, wanted, NULL);
++            have = wanted;
++            if (format)
++            {
++                format->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
++                IDWriteInlineObject* dots = NULL;
++                if (SUCCEEDED(t.write->CreateEllipsisTrimmingSign(format, &dots)))
++                {
++                    const DWRITE_TRIMMING trim = { DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0 };
++                    format->SetTrimming(&trim, dots);
++                    dots->Release();
++                }
++            }
++        }
++
++        ID2D1DCRenderTarget* rt = format ? Begin(dc, area, back) : NULL;
++        if (!rt)
++        {
++            HGDIOBJ old = SelectObject(dc, font);       // GDI fallback
++            const int mode = SetBkMode(dc, TRANSPARENT);
++            const COLORREF oldColor = SetTextColor(dc, text);
++            DrawTextW(dc, title, -1, &area, DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
++            SetTextColor(dc, oldColor);
++            SetBkMode(dc, mode);
++            SelectObject(dc, old);
++            return;
++        }
++
++        rt->SetTextAntialiasMode(grayscale ? D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE
++                                           : D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE);
++        ID2D1SolidColorBrush* brush = NULL;
++        if (SUCCEEDED(rt->CreateSolidColorBrush(D2DList::Color(text), &brush)))
++        {
++            const float top = (float)((area.bottom - area.top - have.lineHeight) / 2);
++            const D2D1_RECT_F box = D2D1::RectF(0.0f, top, (float)(area.right - area.left),
++                                                top + have.lineHeight);
++            rt->DrawText(title, (UINT32)wcslen(title), format, box, brush);
++            brush->Release();
++        }
++        End();
++    }
++}
 diff --git a/src/QListCtrl.cpp b/src/QListCtrl.cpp
-index 3c9cf30..63ab251 100644
+index 3c9cf30..e6c6b33 100644
 --- a/src/QListCtrl.cpp
 +++ b/src/QListCtrl.cpp
-@@ -10,6 +10,9 @@
+@@ -10,6 +10,10 @@
  #include "DittoCopyBuffer.h"
  #include <atlbase.h>
  #include "DrawHTML.h"
 +#include "RtlText.h"	// Hebrew/Arabic right-to-left drawing
 +#include "HoverDelay.h"	// configurable tooltip delay
 +#include "D2DList.h"	// GPU (Direct2D) painting of the rows
++#include "GpuWarning.h"	// tells why GPU drawing is not used
  #include "..\Shared\TextConvert.h"
  #include <cmath>
  #include <vector>
-@@ -261,6 +264,7 @@ BEGIN_MESSAGE_MAP(CQListCtrl, CListCtrl)
+@@ -261,6 +265,7 @@ BEGIN_MESSAGE_MAP(CQListCtrl, CListCtrl)
  	ON_WM_MOUSEMOVE()
  	ON_WM_SYSKEYDOWN()
  	ON_WM_ERASEBKGND()
@@ -1360,7 +1753,7 @@ index 3c9cf30..63ab251 100644
  	ON_WM_CREATE()
  	ON_WM_HSCROLL()
  	ON_WM_TIMER()
-@@ -270,9 +274,11 @@ BEGIN_MESSAGE_MAP(CQListCtrl, CListCtrl)
+@@ -270,9 +275,11 @@ BEGIN_MESSAGE_MAP(CQListCtrl, CListCtrl)
  	//}}AFX_MSG_MAP
  	ON_NOTIFY_EX_RANGE(TTN_NEEDTEXTW, 0, 0xFFFF, OnToolTipText)
  	ON_NOTIFY_EX_RANGE(TTN_NEEDTEXTA, 0, 0xFFFF, OnToolTipText)
@@ -1372,7 +1765,7 @@ index 3c9cf30..63ab251 100644
  END_MESSAGE_MAP()
  
  /////////////////////////////////////////////////////////////////////////////
-@@ -554,6 +560,11 @@ void CQListCtrl::OnCustomdrawList(NMHDR* pNMHDR, LRESULT* pResult)
+@@ -554,6 +561,11 @@ void CQListCtrl::OnCustomdrawList(NMHDR* pNMHDR, LRESULT* pResult)
  
  		DrawBitMap(nItem, rcText, pDC, csText);
  
@@ -1384,7 +1777,7 @@ index 3c9cf30..63ab251 100644
  		// draw the symbol box
  		if (strSymbols.GetLength() > 0)
  		{
-@@ -588,12 +599,41 @@ void CQListCtrl::OnCustomdrawList(NMHDR* pNMHDR, LRESULT* pResult)
+@@ -588,12 +600,41 @@ void CQListCtrl::OnCustomdrawList(NMHDR* pNMHDR, LRESULT* pResult)
  			}
  		}
  
@@ -1429,7 +1822,7 @@ index 3c9cf30..63ab251 100644
  			{
  				DrawHTML(pDC->m_hDC, csText, csText.GetLength(), rcText, DT_VCENTER | DT_EXPANDTABS | DT_NOPREFIX);
  			}
-@@ -845,7 +885,14 @@ void CQListCtrl::DrawCopiedColorCode(CString& csText, CRect& rcText, CDC* pDC)
+@@ -845,7 +886,14 @@ void CQListCtrl::DrawCopiedColorCode(CString& csText, CRect& rcText, CDC* pDC)
  		pastedRect.right = pastedRect.left + boxSize;
  		pastedRect.bottom = pastedRect.top + boxSize;
  
@@ -1445,7 +1838,7 @@ index 3c9cf30..63ab251 100644
  		{
  			DrawCheckerboard(pDC, pastedRect);
  
-@@ -1213,6 +1260,9 @@ void CQListCtrl::OnSysKeyDown(UINT nChar, UINT nRepCnt, UINT nFlags)
+@@ -1213,6 +1261,9 @@ void CQListCtrl::OnSysKeyDown(UINT nChar, UINT nRepCnt, UINT nFlags)
  
  BOOL CQListCtrl::OnEraseBkgnd(CDC* pDC)
  {
@@ -1455,7 +1848,7 @@ index 3c9cf30..63ab251 100644
  
  	CRect rect;
  	GetClientRect(&rect);
-@@ -1264,6 +1314,24 @@ BOOL CQListCtrl::OnToolTipText(UINT id, NMHDR* pNMHDR, LRESULT* pResult)
+@@ -1264,6 +1315,24 @@ BOOL CQListCtrl::OnToolTipText(UINT id, NMHDR* pNMHDR, LRESULT* pResult)
  	//Replace the tabs with spaces, the tooltip didn't like the \t s
  	strTipText.Replace(_T("\t"), _T("  "));
  
@@ -1480,7 +1873,7 @@ index 3c9cf30..63ab251 100644
  	int nLength = strTipText.GetLength() + 2;
  
  #ifndef _UNICODE
-@@ -1314,6 +1382,15 @@ BOOL CQListCtrl::OnToolTipText(UINT id, NMHDR* pNMHDR, LRESULT* pResult)
+@@ -1314,6 +1383,15 @@ BOOL CQListCtrl::OnToolTipText(UINT id, NMHDR* pNMHDR, LRESULT* pResult)
  	return TRUE;    // message was handled
  }
  
@@ -1496,7 +1889,7 @@ index 3c9cf30..63ab251 100644
  INT_PTR CQListCtrl::OnToolHitTest(CPoint point, TOOLINFO* pTI) const
  {
  	CRect rect;
-@@ -1349,6 +1426,14 @@ int CQListCtrl::OnCreate(LPCREATESTRUCT lpCreateStruct)
+@@ -1349,6 +1427,18 @@ int CQListCtrl::OnCreate(LPCREATESTRUCT lpCreateStruct)
  	if (CListCtrl::OnCreate(lpCreateStruct) == -1)
  		return -1;
  
@@ -1506,12 +1899,16 @@ index 3c9cf30..63ab251 100644
 +
 +	// GPU painting; "UseGpuList" = 0 goes back to the original GDI painting.
 +	if (!m_gpu && CGetSetOptions::GetProfileLong(_T("UseGpuList"), 1) != 0)
++	{
 +		m_gpu.reset(new D2DList::Painter);
++		m_gpu->SetGrayscale(CGetSetOptions::GetProfileLong(_T("GpuGrayscaleText"), 0) != 0);
++		m_gpuWarnings = CGetSetOptions::GetProfileLong(_T("GpuFallbackWarning"), 1) != 0;
++	}
 +
  	if (CGetSetOptions::m_tooltipTimeout > 0 ||
  		CGetSetOptions::m_tooltipTimeout == -1)
  	{
-@@ -1862,6 +1947,9 @@ CClipFormatQListCtrl* CQListCtrl::GetItem_CF_RTF_ClipFormat(int nItem)
+@@ -1862,6 +1952,9 @@ CClipFormatQListCtrl* CQListCtrl::GetItem_CF_RTF_ClipFormat(int nItem)
  void CQListCtrl::OnHScroll(UINT nSBCode, UINT nPos, CScrollBar* pScrollBar)
  {
  	CListCtrl::OnHScroll(nSBCode, nPos, pScrollBar);
@@ -1521,7 +1918,7 @@ index 3c9cf30..63ab251 100644
  }
  
  void CQListCtrl::DestroyAndCreateAccelerator(BOOL bCreate, CppSQLite3DB& db)
-@@ -1949,7 +2037,8 @@ void CQListCtrl::OnSelectionChange(NMHDR* pNMHDR, LRESULT* pResult)
+@@ -1949,7 +2042,8 @@ void CQListCtrl::OnSelectionChange(NMHDR* pNMHDR, LRESULT* pResult)
  		if (CGetSetOptions::m_bAllwaysShowDescription)
  		{
  			KillTimer(TIMER_SHOW_PROPERTIES);
@@ -1531,7 +1928,7 @@ index 3c9cf30..63ab251 100644
  		}
  		if (GetSelectedCount() > 0)
  			theApp.SetStatus(NULL, FALSE);
-@@ -2141,6 +2230,9 @@ void CQListCtrl::OnMouseMove(UINT nFlags, CPoint point)
+@@ -2141,6 +2235,9 @@ void CQListCtrl::OnMouseMove(UINT nFlags, CPoint point)
  		}
  	}
  
@@ -1541,7 +1938,7 @@ index 3c9cf30..63ab251 100644
  	CListCtrl::OnMouseMove(nFlags, point);
  }
  
-@@ -2331,4 +2423,246 @@ void CQListCtrl::OnMouseHWheel(UINT nFlags, short zDelta, CPoint pt)
+@@ -2331,4 +2428,253 @@ void CQListCtrl::OnMouseHWheel(UINT nFlags, short zDelta, CPoint pt)
  	}
  
  	//CListCtrl::OnMouseHWheel(nFlags, zDelta, pt);
@@ -1572,13 +1969,20 @@ index 3c9cf30..63ab251 100644
 +{
 +	if (!UseGpu())
 +	{
++		if (m_gpu && m_gpuWarnings && CGetSetOptions::m_bDrawRTF)
++			GpuWarning::Show(L"\u05D4\u05D0\u05E4\u05E9\u05E8\u05D5\u05EA Draw RTF text in list \u05DE\u05D5\u05D2\u05D3\u05E8\u05EA TRUE, \u05D5\u05DC\u05DB\u05DF \u05D4\u05E8\u05E9\u05D9\u05DE\u05D4 \u05DE\u05E6\u05D5\u05D9\u05E8\u05EA \u05D1-GDI.");
 +		Default();	// original path: the list view + OnCustomdrawList
 +		return;
 +	}
 +
 +	CPaintDC dc(this);
-+	if (!PaintWithGpu(dc))
++	const bool painted = PaintWithGpu(dc);
++	if (m_gpuWarnings && painted && !m_gpu->Note().empty())
++		GpuWarning::Show(m_gpu->Note());
++	if (!painted)
 +	{
++		if (m_gpuWarnings)
++			GpuWarning::Show(L"\u05D4\u05E6\u05D9\u05D5\u05E8 \u05D1-GPU \u05E0\u05DB\u05E9\u05DC, \u05D5\u05D4\u05E8\u05E9\u05D9\u05DE\u05D4 \u05DE\u05E6\u05D5\u05D9\u05E8\u05EA \u05D1-GDI. \u05D4\u05E1\u05D9\u05D1\u05D4: " + m_gpu->Error());
 +		m_gpu.reset();	// no usable Direct2D: stay with GDI from now on
 +		Invalidate();
 +	}
@@ -1791,7 +2195,7 @@ index 3c9cf30..63ab251 100644
 +	}
 +}
 diff --git a/src/QListCtrl.h b/src/QListCtrl.h
-index 01ef076..0cf3d86 100644
+index 01ef076..0772fe5 100644
 --- a/src/QListCtrl.h
 +++ b/src/QListCtrl.h
 @@ -3,6 +3,7 @@
@@ -1820,13 +2224,14 @@ index 01ef076..0cf3d86 100644
  class CQListCtrl : public CListCtrl
  {
  // Construction
-@@ -223,6 +235,15 @@ protected:
+@@ -223,6 +235,16 @@ protected:
  public:
  	afx_msg void OnKillFocus(CWnd* pNewWnd);
  	afx_msg void OnMouseHWheel(UINT nFlags, short zDelta, CPoint pt);
 +	std::unique_ptr<D2DList::Painter> m_gpu;	// null = paint with GDI
 +	SwatchCapture* m_swatchCapture = nullptr;
 +	bool UseGpu() const;
++	bool m_gpuWarnings = true;	// report a fallback to GDI
 +	bool PaintWithGpu(CDC& dc);
 +	void BuildRow(int nItem, CDC& dc, int visibleRight, D2DList::Row& row);
 +	afx_msg void OnPaint();
@@ -1837,7 +2242,7 @@ index 01ef076..0cf3d86 100644
  
  /////////////////////////////////////////////////////////////////////////////
 diff --git a/src/QPasteWnd.cpp b/src/QPasteWnd.cpp
-index 08fedfc..69ebee4 100644
+index 08fedfc..ebb68c4 100644
 --- a/src/QPasteWnd.cpp
 +++ b/src/QPasteWnd.cpp
 @@ -4,6 +4,11 @@
@@ -1860,7 +2265,19 @@ index 08fedfc..69ebee4 100644
  	ON_COMMAND(ID_MENU_LINESPERROW_1, OnMenuLinesperrow1)
  	ON_COMMAND(ID_MENU_LINESPERROW_2, OnMenuLinesperrow2)
  	ON_COMMAND(ID_MENU_LINESPERROW_3, OnMenuLinesperrow3)
-@@ -525,6 +531,19 @@ int CQPasteWnd::OnCreate(LPCREATESTRUCT lpCreateStruct)
+@@ -406,6 +412,11 @@ int CQPasteWnd::OnCreate(LPCREATESTRUCT lpCreateStruct)
+ 		return -1;
+ 	}
+ 
++	// macOS-style title bar ("MacStyle" = 1); set before the caption is placed.
++	m_DittoWindow.m_macStyle = CGetSetOptions::GetProfileLong(_T("MacStyle"), 0) != 0;
++	m_DittoWindow.m_grayscaleText = CGetSetOptions::GetProfileLong(_T("GpuGrayscaleText"), 0) != 0 &&
++		CGetSetOptions::GetProfileLong(_T("UseGpuList"), 1) != 0;
++
+ 	HICON b = (HICON)LoadImage(AfxGetInstanceHandle(), MAKEINTRESOURCE(IDR_MAINFRAME), IMAGE_ICON, 64, 64, LR_SHARED);
+ 	SetIcon(b, TRUE);
+ 
+@@ -525,6 +536,19 @@ int CQPasteWnd::OnCreate(LPCREATESTRUCT lpCreateStruct)
  
  	InvalidateNc();
  
@@ -1880,7 +2297,7 @@ index 08fedfc..69ebee4 100644
  	return 0;
  }
  
-@@ -741,6 +760,8 @@ void CQPasteWnd::MoveControls()
+@@ -741,6 +765,8 @@ void CQPasteWnd::MoveControls()
  		m_noSearchResultsStatic.ShowWindow(SW_HIDE);
  
  		m_lstHeader.MoveWindow(0, topOfListBox, cx + extraSize, cy - listBoxBottomOffset - topOfListBox + extraSize + 1);
@@ -1889,7 +2306,7 @@ index 08fedfc..69ebee4 100644
  		
  		// Update modern scrollbar position and visibility (only if enabled)
  		if (CGetSetOptions::m_useModernScrollBar)
-@@ -1738,10 +1759,22 @@ void CQPasteWnd::ShowRightClickMenu()
+@@ -1738,10 +1764,22 @@ void CQPasteWnd::ShowRightClickMenu()
  			cmSubMenu->CheckMenuItem(ID_MENU_SHOWSTARREDCLIPS, MF_CHECKED);
  		}
  
@@ -2347,10 +2764,10 @@ index 0000000..78cedb7
 +}
 diff --git a/src/Squircle.h b/src/Squircle.h
 new file mode 100644
-index 0000000..ece4b3b
+index 0000000..989381a
 --- /dev/null
 +++ b/src/Squircle.h
-@@ -0,0 +1,451 @@
+@@ -0,0 +1,480 @@
 +// Squircle.h - superellipse ("squircle") corners, a smooth border and a soft
 +// three-layer drop shadow for a popup window. Pure Win32, header-only: Squircle::Attach() and nothing else.
 +//
@@ -2575,6 +2992,7 @@ index 0000000..ece4b3b
 +        int radius, exponent10;     // logical pixels; exponent x 10
 +        int shadow;                 // strength in percent, 0 = none
 +        bool moving;
++        bool hold;                  // inside a batch: update later
 +        // what is currently applied, to avoid needless work
 +        int rgnW, rgnH, rgnInset;
 +        int rimW, rimH, rimDpi;
@@ -2637,9 +3055,23 @@ index 0000000..ece4b3b
 +        return message;
 +    }
 +
++    // WindowFade.h: 1 = several changes follow, 0 = now update once.
++    inline UINT BatchMessage()
++    {
++        static const UINT message = RegisterWindowMessageW(L"DittoFrameBatch");
++        return message;
++    }
++
++    // Number of times the rim was really updated (used by the tests).
++    inline int& RimUpdates()
++    {
++        static int count = 0;
++        return count;
++    }
++
 +    inline void UpdateRim(HWND w, State& st)
 +    {
-+        if (!st.rim)
++        if (!st.rim || st.hold)
 +            return;
 +        if (st.moving || !IsWindowVisible(w) || IsIconic(w))
 +        {
@@ -2666,12 +3098,18 @@ index 0000000..ece4b3b
 +        const int width = s.w + m.left + m.right, height = s.h + m.top + m.bottom;
 +        const int left = rc.left - m.left, top = rc.top - m.top;
 +        const bool same = s.w == st.rimW && s.h == st.rimH && dpi == st.rimDpi && *st.color == st.rimColor;
-+        if (same && alpha != st.rimAlpha)
++        RECT at;
++        GetWindowRect(st.rim, &at);
++        if (same && (alpha != st.rimAlpha || at.left != left || at.top != top))
 +        {
-+            // Only the opacity changed (window animation): no new bitmap.
++            // Position and/or opacity changed: one call, no new bitmap.
++            POINT dst = { left, top };
 +            BLENDFUNCTION blend = { AC_SRC_OVER, 0, alpha, AC_SRC_ALPHA };
-+            if (UpdateLayeredWindow(st.rim, NULL, NULL, NULL, NULL, NULL, 0, &blend, ULW_ALPHA))
++            if (UpdateLayeredWindow(st.rim, NULL, &dst, NULL, NULL, NULL, 0, &blend, ULW_ALPHA))
++            {
 +                st.rimAlpha = alpha;
++                ++RimUpdates();
++            }
 +        }
 +        else if (!same)
 +        {
@@ -2696,6 +3134,7 @@ index 0000000..ece4b3b
 +                {
 +                    st.rimW = s.w; st.rimH = s.h; st.rimDpi = dpi;
 +                    st.rimColor = *st.color; st.rimAlpha = alpha;
++                    ++RimUpdates();
 +                }
 +                SelectObject(mem, old);
 +                DeleteObject(bmp);
@@ -2703,13 +3142,20 @@ index 0000000..ece4b3b
 +            DeleteDC(mem);
 +            ReleaseDC(NULL, screen);
 +        }
-+        SetWindowPos(st.rim, NULL, left, top, 0, 0,
-+            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
++        if (!IsWindowVisible(st.rim))
++            ShowWindow(st.rim, SW_SHOWNA);
 +    }
 +
 +    inline LRESULT CALLBACK Proc(HWND w, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR data)
 +    {
 +        State* st = (State*)data;
++        if (msg == BatchMessage())
++        {
++            st->hold = wp != 0;
++            if (!st->hold)
++                UpdateRim(w, *st);
++            return 0;
++        }
 +        if (msg == SyncMessage())
 +        {
 +            UpdateRim(w, *st);
@@ -2897,10 +3343,10 @@ index 08c6d68..95b5605 100644
  
 diff --git a/src/WindowFade.h b/src/WindowFade.h
 new file mode 100644
-index 0000000..0718df2
+index 0000000..db6dda9
 --- /dev/null
 +++ b/src/WindowFade.h
-@@ -0,0 +1,345 @@
+@@ -0,0 +1,496 @@
 +// WindowFade.h - open / close animation for a popup window. Pure Win32.
 +//
 +// Call Attach() once; every ShowWindow / hide of the window is then animated,
@@ -2909,18 +3355,21 @@ index 0000000..0718df2
 +//   Close: a picture of the window (with its shadow) fades out on its own
 +//          thread, while the real window is hidden at once - so pasting is
 +//          not delayed by the animation.
-+// Frames are paced by DwmFlush(), one per screen refresh (60 Hz = 16.7 ms),
-+// and the progress comes from the clock, so the duration is exact.
++// Frames are paced by the monitor's vertical blank (IDXGIOutput::WaitForVBlank,
++// 60 Hz = 16.7 ms), falling back to DwmFlush() and then to a high-resolution
++// timer. The progress comes from the clock, so the duration is exact.
 +#pragma once
 +
 +#include <windows.h>
 +#include <commctrl.h>
 +#include <dwmapi.h>
++#include <dxgi.h>
 +#include <process.h>
 +
 +#ifdef _MSC_VER
 +#pragma comment(lib, "comctl32.lib")
 +#pragma comment(lib, "dwmapi.lib")
++#pragma comment(lib, "dxgi.lib")
 +#endif
 +
 +namespace WindowFade
@@ -2952,13 +3401,139 @@ index 0000000..0718df2
 +        return 1.0 - u * u * u;
 +    }
 +
-+    inline void WaitFrame()
++    // Finding a monitor's DXGI output loads the graphics driver, which is far
++    // too slow to repeat for every animation: the output is kept, and is first
++    // looked up in the background when the window is created.
++    struct OutputCache
 +    {
-+        const double before = Now();
-+        DwmFlush();
-+        if (Now() - before < 2.0)   // no compositor pacing: pace ourselves
-+            Sleep(8);
++        SRWLOCK lock;
++        HMONITOR monitor;
++        IDXGIOutput* output;        // NULL with 'searched' = no usable blank
++        bool searched;
++        DWORD failedAt;             // tick of the last failure, 0 = none
++    };
++
++    inline OutputCache& Cache()
++    {
++        static OutputCache cache = { SRWLOCK_INIT, NULL, NULL, false, 0 };
++        return cache;
 +    }
++
++    // Returns the output of the monitor, with a reference for the caller.
++    inline IDXGIOutput* OutputFor(HMONITOR monitor)
++    {
++        OutputCache& c = Cache();
++        AcquireSRWLockExclusive(&c.lock);
++        // Search again for another monitor, or a minute after a failure.
++        if (!c.searched || c.monitor != monitor || (c.failedAt && GetTickCount() - c.failedAt > 60000))
++        {
++            c.failedAt = 0;
++            if (c.output) { c.output->Release(); c.output = NULL; }
++            IDXGIFactory1* factory = NULL;
++            if (SUCCEEDED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), (void**)&factory)))
++            {
++                IDXGIAdapter1* adapter = NULL;
++                for (UINT a = 0; !c.output && factory->EnumAdapters1(a, &adapter) == S_OK; ++a)
++                {
++                    IDXGIOutput* output = NULL;
++                    for (UINT o = 0; !c.output && adapter->EnumOutputs(o, &output) == S_OK; ++o)
++                    {
++                        DXGI_OUTPUT_DESC desc;
++                        if (SUCCEEDED(output->GetDesc(&desc)) && desc.Monitor == monitor)
++                            c.output = output;
++                        else
++                            output->Release();
++                    }
++                    adapter->Release();
++                }
++                factory->Release();
++            }
++            c.monitor = monitor;
++            c.searched = true;
++        }
++        IDXGIOutput* result = c.output;
++        if (result) result->AddRef();
++        ReleaseSRWLockExclusive(&c.lock);
++        return result;
++    }
++
++    // The output does not work (display change, monitor off, remote session):
++    // use the other pacing methods for a while.
++    inline void DisableOutput()
++    {
++        OutputCache& c = Cache();
++        AcquireSRWLockExclusive(&c.lock);
++        if (c.output) { c.output->Release(); c.output = NULL; }
++        c.failedAt = GetTickCount() | 1;
++        ReleaseSRWLockExclusive(&c.lock);
++    }
++
++    inline unsigned __stdcall WarmUpThread(void* param)
++    {
++        IDXGIOutput* output = OutputFor((HMONITOR)param);
++        if (output) output->Release();
++        return 0;
++    }
++
++    // Waits for the next refresh of the monitor that shows the window.
++    class Pacer
++    {
++    public:
++        explicit Pacer(HMONITOR monitor) : m_output(OutputFor(monitor)), m_timer(NULL), m_early(0), m_period(1000.0 / 60)
++        {
++            DWM_TIMING_INFO info;
++            ZeroMemory(&info, sizeof(info));
++            info.cbSize = sizeof(info);
++            if (SUCCEEDED(DwmGetCompositionTimingInfo(NULL, &info)) && info.rateRefresh.uiNumerator)
++                m_period = 1000.0 * info.rateRefresh.uiDenominator / info.rateRefresh.uiNumerator;
++        }
++        ~Pacer()
++        {
++            if (m_output) m_output->Release();
++            if (m_timer) CloseHandle(m_timer);
++        }
++        Pacer(const Pacer&) = delete;
++        Pacer& operator=(const Pacer&) = delete;
++
++        void Wait()
++        {
++            double before = Now();
++            if (m_output)
++            {
++                const bool ok = SUCCEEDED(m_output->WaitForVBlank());
++                // Returning at once again and again means there is no real
++                // blank to wait for (monitor off, remote session).
++                m_early = (Now() - before < 1.0) ? m_early + 1 : 0;
++                if (ok && m_early < 3)
++                    return;
++                m_output->Release();
++                m_output = NULL;
++                DisableOutput();
++                before = Now();
++            }
++            if (SUCCEEDED(DwmFlush()) && Now() - before >= 2.0)
++                return;
++            // Last resort: one refresh period on a precise timer (Windows 10
++            // 1803+; Sleep() alone rounds up to the system tick).
++            if (!m_timer)
++                m_timer = CreateWaitableTimerExW(NULL, NULL,
++                    0x00000002 /* CREATE_WAITABLE_TIMER_HIGH_RESOLUTION */, TIMER_ALL_ACCESS);
++            double rest = m_period - (Now() - before);
++            if (rest < 1) rest = 1;
++            LARGE_INTEGER due;
++            due.QuadPart = -(LONGLONG)(rest * 10000.0);
++            if (m_timer && SetWaitableTimer(m_timer, &due, 0, NULL, NULL, FALSE))
++                WaitForSingleObject(m_timer, 100);
++            else
++                Sleep((DWORD)rest);
++        }
++
++    private:
++        IDXGIOutput* m_output;
++        HANDLE m_timer;
++        int m_early;
++        double m_period;
++    };
 +
 +    inline UINT FrameMessage()
 +    {
@@ -2981,10 +3556,11 @@ index 0000000..0718df2
 +    {
 +        const Clock c = *(Clock*)param;
 +        delete (Clock*)param;
++        Pacer pacer(MonitorFromWindow(c.window, MONITOR_DEFAULTTONEAREST));
 +        const double end = Now() + c.ms + 50;
 +        while (Now() < end)
 +        {
-+            WaitFrame();
++            pacer.Wait();
 +            if (!PostMessageW(c.window, FrameMessage(), (WPARAM)c.generation, 0))
 +                break;
 +        }
@@ -3027,6 +3603,7 @@ index 0000000..0718df2
 +        }
 +        SetEvent(g.shown);              // now the real window may disappear
 +
++        Pacer pacer(MonitorFromRect(&g.rect, MONITOR_DEFAULTTONEAREST));
 +        const double start = Now();
 +        while (ok)
 +        {
@@ -3038,7 +3615,7 @@ index 0000000..0718df2
 +            MSG msg;
 +            while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE))
 +                DispatchMessageW(&msg);
-+            WaitFrame();
++            pacer.Wait();
 +        }
 +
 +        if (ghost) DestroyWindow(ghost);
@@ -3117,6 +3694,17 @@ index 0000000..0718df2
 +
 +    inline void Step(HWND w, State& st)
 +    {
++        // If the window was busy, several frames are queued: draw only one.
++        MSG stale;
++        while (PeekMessageW(&stale, w, FrameMessage(), FrameMessage(), PM_REMOVE))
++        {
++        }
++
++        // Position and opacity belong to the same frame: the shadow is told to
++        // wait, and updates once with both.
++        static const UINT batch = RegisterWindowMessageW(L"DittoFrameBatch");
++        SendMessageW(w, batch, 1, 0);
++
 +        const double t = (Now() - (double)st.start) / st.openMs;
 +        const double e = EaseOut(t);
 +        if (st.slideActive)
@@ -3128,12 +3716,14 @@ index 0000000..0718df2
 +            else
 +            {
 +                const int y = st.base.y + (int)((1.0 - e) * st.slide + 0.5);
-+                SetWindowPos(w, NULL, st.base.x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
++                if (y != st.last.y)
++                    SetWindowPos(w, NULL, st.base.x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
 +                st.last.x = st.base.x;
 +                st.last.y = y;
 +            }
 +        }
-+        SetAlpha(w, (BYTE)(st.target * e + 0.5));
++        SetLayeredWindowAttributes(w, 0, (BYTE)(st.target * e + 0.5), LWA_ALPHA);
++        SendMessageW(w, batch, 0, 0);
 +        if (t >= 1.0)
 +            Finish(w, st);
 +    }
@@ -3243,6 +3833,13 @@ index 0000000..0718df2
 +        st->slide = slide < 0 ? 0 : (slide > 100 ? 100 : slide);
 +        st->target = 255;
 +        if (!SetWindowSubclass(w, Proc, 2, (DWORD_PTR)st))
++        {
 +            delete st;
++            return;
++        }
++        const HANDLE warm = (HANDLE)_beginthreadex(NULL, 0, WarmUpThread,
++            MonitorFromWindow(w, MONITOR_DEFAULTTOPRIMARY), 0, NULL);
++        if (warm)
++            CloseHandle(warm);
 +    }
 +}
