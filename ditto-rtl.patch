@@ -1,3 +1,15 @@
+diff --git a/src/CP_Main.cpp b/src/CP_Main.cpp
+index a527f98..850843e 100644
+--- a/src/CP_Main.cpp
++++ b/src/CP_Main.cpp
+@@ -904,6 +904,7 @@ void CCP_MainApp::ShowPersistent(bool bVal)
+ 		ASSERT(QPasteWnd());
+ 		QPasteWnd()->SetCaptionColorActive(CGetSetOptions::m_bShowPersistent, theApp.GetConnectCV());
+ 		QPasteWnd()->RefreshNc();
++		QPasteWnd()->SetCurrentTransparency();	// may differ while on top
+ 	}
+ }
+ 
 diff --git a/src/ClipTrim.h b/src/ClipTrim.h
 new file mode 100644
 index 0000000..1e42d7b
@@ -604,10 +616,10 @@ index 577fbff..844022f 100644
  					m_dwLastCopy = dwNow;
 diff --git a/src/D2DList.h b/src/D2DList.h
 new file mode 100644
-index 0000000..7d7ef74
+index 0000000..f21c600
 --- /dev/null
 +++ b/src/D2DList.h
-@@ -0,0 +1,451 @@
+@@ -0,0 +1,538 @@
 +// D2DList.h - draws the rows of the clip list with Direct2D / DirectWrite
 +// (GPU) instead of GDI. Header-only; no MFC.
 +//
@@ -755,8 +767,42 @@ index 0000000..7d7ef74
 +        return D2D1::RectF((float)r.left, (float)r.top, (float)r.right, (float)r.bottom);
 +    }
 +
++    // Where the baseline sits in a row of GDI's line height, by the font
++    // file's own metrics. Falls back to GDI's ascent whenever DirectWrite's
++    // letters would not fit in that height, so nothing can be cut off.
++    inline float Baseline(IDWriteFactory* write, const DWriteFont::Face& face, const Font& wanted)
++    {
++        const float gdi = (float)wanted.ascent;
++        IDWriteFontCollection* collection = face.collection;
++        if (collection)
++            collection->AddRef();
++        else if (FAILED(write->GetSystemFontCollection(&collection, FALSE)))
++            return gdi;
++
++        IDWriteFontFamily* family = NULL;
++        IDWriteFont* font = NULL;
++        UINT32 index = 0;
++        BOOL exists = FALSE;
++        DWRITE_FONT_METRICS m = {};
++        if (SUCCEEDED(collection->FindFamilyName(face.family.c_str(), &index, &exists)) && exists &&
++            SUCCEEDED(collection->GetFontFamily(index, &family)) && family &&
++            SUCCEEDED(family->GetFirstMatchingFont(face.weight, face.stretch, face.style, &font)) && font)
++            font->GetMetrics(&m);
++        DWriteFont::Free(font);
++        DWriteFont::Free(family);
++        DWriteFont::Free(collection);
++        if (!m.designUnitsPerEm)
++            return gdi;
++
++        const float scale = wanted.size / m.designUnitsPerEm;
++        const float ascent = m.ascent * scale, descent = m.descent * scale;
++        const float spare = (float)wanted.lineHeight - (ascent + descent);
++        return spare >= 0 ? ascent + spare / 2 : gdi;
++    }
++
 +    // A left-to-right, non-wrapping format with the line metrics GDI would use.
-+    inline IDWriteTextFormat* CreateFormat(IDWriteFactory* write, const Font& wanted, bool* substituted)
++    inline IDWriteTextFormat* CreateFormat(IDWriteFactory* write, const Font& wanted, bool* substituted,
++                                           bool dwriteBaseline = false)
 +    {
 +        LOGFONTW lf = {};
 +        lstrcpynW(lf.lfFaceName, wanted.family.c_str(), LF_FACESIZE);
@@ -771,6 +817,7 @@ index 0000000..7d7ef74
 +            face.weight = (DWRITE_FONT_WEIGHT)wanted.weight;
 +            if (substituted) *substituted = true;
 +        }
++        const float baseline = dwriteBaseline ? Baseline(write, face, wanted) : (float)wanted.ascent;
 +        IDWriteTextFormat* format = NULL;
 +        const HRESULT made = write->CreateTextFormat(face.family.c_str(), face.collection,
 +            face.weight, face.style, face.stretch, wanted.size > 1 ? wanted.size : 12.0f, L"", &format);
@@ -779,7 +826,7 @@ index 0000000..7d7ef74
 +            return NULL;
 +        format->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
 +        format->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM,
-+                               (float)wanted.lineHeight, (float)wanted.ascent);
++                               (float)wanted.lineHeight, baseline);
 +        return format;
 +    }
 +
@@ -790,6 +837,10 @@ index 0000000..7d7ef74
 +        return text;
 +    }
 +
++    // What to draw: everything, or only one of the two halves that are split
++    // between the window and the opaque text layer (TextLayer.h).
++    enum Parts { PART_BACKGROUND = 1, PART_FOREGROUND = 2, PART_ALL = 3 };
++
 +    class Painter
 +    {
 +    public:
@@ -798,6 +849,7 @@ index 0000000..7d7ef74
 +        Painter& operator=(const Painter&) = delete;
 +        ~Painter()
 +        {
++            Release(m_layerTarget);
 +            Release(m_target);
 +            Release(m_format);
 +            Release(m_smallFormat);
@@ -806,13 +858,14 @@ index 0000000..7d7ef74
 +        }
 +
 +        void SetGrayscale(bool on) { m_grayscale = on; }
++        void SetDWriteBaseline(bool on) { m_dwriteBaseline = on; }
 +        const std::wstring& Error() const { return m_error; }   // why Paint() failed
 +        const std::wstring& Note() const { return m_note; }     // partial fallback
 +
 +        // Paints the whole client area. Returns false if Direct2D cannot be
 +        // used; the caller then goes back to GDI.
 +        bool Paint(HWND window, const std::vector<Row>& rows, const Font& font,
-+                   const Font& smallFont, COLORREF clear, COLORREF highlight)
++                   const Font& smallFont, COLORREF clear, COLORREF highlight, int parts = PART_ALL)
 +        {
 +            if (!Factories() || !Formats(font, smallFont))
 +                return false;
@@ -855,10 +908,10 @@ index 0000000..7d7ef74
 +                if ((now.width != size.width || now.height != size.height) && FAILED(m_target->Resize(size)))
 +                    Release(m_target);
 +                if (!m_target)
-+                    return Paint(window, rows, font, smallFont, clear, highlight);
++                    return Paint(window, rows, font, smallFont, clear, highlight, parts);
 +            }
 +
-+            const HRESULT hr = Draw(m_target, rows, clear, highlight);
++            const HRESULT hr = Draw(m_target, rows, clear, highlight, parts);
 +            if (hr == (HRESULT)D2DERR_RECREATE_TARGET)
 +            {
 +                Release(m_target);                  // graphics device was reset
@@ -870,22 +923,60 @@ index 0000000..7d7ef74
 +            return SUCCEEDED(hr);
 +        }
 +
++        // Text, icons and markers only, premultiplied, on a transparent 32-bit
++        // bitmap that is selected in dc: the picture of the opaque text layer.
++        bool PaintForeground(HDC dc, const RECT& area, const std::vector<Row>& rows,
++                             const Font& font, const Font& smallFont, COLORREF highlight)
++        {
++            if (!Factories() || !Formats(font, smallFont))
++                return false;
++            for (int attempt = 0; attempt < 2; ++attempt)
++            {
++                HRESULT hr = S_OK;
++                if (!m_layerTarget)
++                {
++                    const D2D1_RENDER_TARGET_PROPERTIES properties = D2D1::RenderTargetProperties(
++                        D2D1_RENDER_TARGET_TYPE_DEFAULT,
++                        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
++                        96.0f, 96.0f);
++                    hr = m_factory->CreateDCRenderTarget(&properties, &m_layerTarget);
++                }
++                if (SUCCEEDED(hr))
++                    hr = m_layerTarget->BindDC(dc, &area);
++                if (SUCCEEDED(hr))
++                    hr = Draw(m_layerTarget, rows, 0, highlight, PART_FOREGROUND);
++                if (SUCCEEDED(hr))
++                    return true;
++                Release(m_layerTarget);             // e.g. the graphics device was reset
++                if (hr != (HRESULT)D2DERR_RECREATE_TARGET)
++                {
++                    m_error = Failure(L"Direct2D: drawing the text layer failed", hr);
++                    break;
++                }
++            }
++            return false;
++        }
++
 +        // Draws the rows on any render target (also used by the tests).
-+        HRESULT Draw(ID2D1RenderTarget* rt, const std::vector<Row>& rows, COLORREF clear, COLORREF highlight)
++        HRESULT Draw(ID2D1RenderTarget* rt, const std::vector<Row>& rows, COLORREF clear, COLORREF highlight,
++                     int parts = PART_ALL)
 +        {
 +            ID2D1SolidColorBrush* brush = NULL;
 +            ID2D1SolidColorBrush* hit = NULL;
 +            rt->BeginDraw();
-+            rt->Clear(Color(clear));
-+            rt->SetTextAntialiasMode(m_grayscale ? D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE
-+                                                 : D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE);
++            const bool layer = parts == PART_FOREGROUND;
++            const D2D1_COLOR_F empty = D2D1::ColorF(0, 0.0f);
++            rt->Clear(layer ? empty : Color(clear));
++            // ClearType needs an opaque background, the layer has none.
++            rt->SetTextAntialiasMode(m_grayscale || layer ? D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE
++                                                          : D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE);
 +            rt->SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);     // crisp rectangles
 +
 +            if (SUCCEEDED(rt->CreateSolidColorBrush(Color(0), &brush)) &&
 +                SUCCEEDED(rt->CreateSolidColorBrush(Color(highlight), &hit)))
 +            {
 +                for (const Row& row : rows)
-+                    DrawRow(rt, row, brush, hit);
++                    DrawRow(rt, row, brush, hit, parts);
 +            }
 +            Release(hit);
 +            Release(brush);
@@ -923,7 +1014,7 @@ index 0000000..7d7ef74
 +                return true;
 +            Release(format);
 +            bool substituted = false;
-+            format = CreateFormat(m_write, wanted, &substituted);
++            format = CreateFormat(m_write, wanted, &substituted, m_dwriteBaseline);
 +            if (!format)
 +            {
 +                m_error = L"DirectWrite: CreateTextFormat failed for font \"" + wanted.family + L"\"";
@@ -941,10 +1032,17 @@ index 0000000..7d7ef74
 +            rt->FillRectangle(RectF(r), brush);
 +        }
 +
-+        void DrawRow(ID2D1RenderTarget* rt, const Row& row, ID2D1SolidColorBrush* brush, ID2D1SolidColorBrush* hit)
++        void DrawRow(ID2D1RenderTarget* rt, const Row& row, ID2D1SolidColorBrush* brush, ID2D1SolidColorBrush* hit,
++                     int parts)
 +        {
 +            rt->PushAxisAlignedClip(RectF(row.rect), D2D1_ANTIALIAS_MODE_ALIASED);
-+            Fill(rt, row.rect, brush, row.back);
++            if (parts & PART_BACKGROUND)
++                Fill(rt, row.rect, brush, row.back);
++            if (!(parts & PART_FOREGROUND))
++            {
++                rt->PopAxisAlignedClip();
++                return;
++            }
 +            if (row.pasted)
 +                Fill(rt, row.pastedRect, brush, row.pastedColor);
 +
@@ -1051,10 +1149,11 @@ index 0000000..7d7ef74
 +        ID2D1Factory* m_factory = NULL;
 +        IDWriteFactory* m_write = NULL;
 +        ID2D1HwndRenderTarget* m_target = NULL;
++        ID2D1DCRenderTarget* m_layerTarget = NULL;
 +        IDWriteTextFormat* m_format = NULL;
 +        IDWriteTextFormat* m_smallFormat = NULL;
 +        Font m_font, m_smallFont;
-+        bool m_grayscale = false;
++        bool m_grayscale = false, m_dwriteBaseline = false;
 +        std::wstring m_error, m_note;
 +        HWND m_window = NULL;
 +    };
@@ -1730,8 +1829,44 @@ index 0000000..4bba0f5
 +        End();
 +    }
 +}
+diff --git a/src/Options.cpp b/src/Options.cpp
+index 3bb1a93..21ae6ea 100644
+--- a/src/Options.cpp
++++ b/src/Options.cpp
+@@ -874,6 +874,17 @@ BOOL CGetSetOptions::SetTransparencyPercent(long lPercent)
+ 	return SetProfileLong("TransparencyPercent", lPercent);
+ }
+ 
++long CGetSetOptions::GetAlwaysOnTopTransparency()
++{
++	const long percent = GetProfileLong("AlwaysOnTopTransparencyPercent", -1);
++	return (percent >= 0 && percent <= 90) ? percent : -1;
++}
++
++void CGetSetOptions::SetAlwaysOnTopTransparency(long percent)
++{
++	SetProfileLong("AlwaysOnTopTransparencyPercent", percent);
++}
++
+ long CGetSetOptions::GetTransparencyPercent()
+ {
+ 	long lValue = GetProfileLong("TransparencyPercent", 14);
+diff --git a/src/Options.h b/src/Options.h
+index 9f1196f..f6334a3 100644
+--- a/src/Options.h
++++ b/src/Options.h
+@@ -119,6 +119,9 @@ public:
+ 
+ 	static BOOL SetTransparencyPercent(long lPercent);
+ 	static long GetTransparencyPercent();
++	// Separate value while "always on top"; -1 = the same as normal.
++	static long		GetAlwaysOnTopTransparency();
++	static void		SetAlwaysOnTopTransparency(long percent);
+ 
+ 	static long m_nLinesPerRow;
+ 	static BOOL SetLinesPerRow(long lLines);
 diff --git a/src/QListCtrl.cpp b/src/QListCtrl.cpp
-index 3c9cf30..e6c6b33 100644
+index 3c9cf30..9b593ae 100644
 --- a/src/QListCtrl.cpp
 +++ b/src/QListCtrl.cpp
 @@ -10,6 +10,10 @@
@@ -1889,7 +2024,7 @@ index 3c9cf30..e6c6b33 100644
  INT_PTR CQListCtrl::OnToolHitTest(CPoint point, TOOLINFO* pTI) const
  {
  	CRect rect;
-@@ -1349,6 +1427,18 @@ int CQListCtrl::OnCreate(LPCREATESTRUCT lpCreateStruct)
+@@ -1349,6 +1427,19 @@ int CQListCtrl::OnCreate(LPCREATESTRUCT lpCreateStruct)
  	if (CListCtrl::OnCreate(lpCreateStruct) == -1)
  		return -1;
  
@@ -1902,13 +2037,14 @@ index 3c9cf30..e6c6b33 100644
 +	{
 +		m_gpu.reset(new D2DList::Painter);
 +		m_gpu->SetGrayscale(CGetSetOptions::GetProfileLong(_T("GpuGrayscaleText"), 0) != 0);
++		m_gpu->SetDWriteBaseline(CGetSetOptions::GetProfileLong(_T("GpuDWriteMetrics"), 0) != 0);
 +		m_gpuWarnings = CGetSetOptions::GetProfileLong(_T("GpuFallbackWarning"), 1) != 0;
 +	}
 +
  	if (CGetSetOptions::m_tooltipTimeout > 0 ||
  		CGetSetOptions::m_tooltipTimeout == -1)
  	{
-@@ -1862,6 +1952,9 @@ CClipFormatQListCtrl* CQListCtrl::GetItem_CF_RTF_ClipFormat(int nItem)
+@@ -1862,6 +1953,9 @@ CClipFormatQListCtrl* CQListCtrl::GetItem_CF_RTF_ClipFormat(int nItem)
  void CQListCtrl::OnHScroll(UINT nSBCode, UINT nPos, CScrollBar* pScrollBar)
  {
  	CListCtrl::OnHScroll(nSBCode, nPos, pScrollBar);
@@ -1918,7 +2054,7 @@ index 3c9cf30..e6c6b33 100644
  }
  
  void CQListCtrl::DestroyAndCreateAccelerator(BOOL bCreate, CppSQLite3DB& db)
-@@ -1949,7 +2042,8 @@ void CQListCtrl::OnSelectionChange(NMHDR* pNMHDR, LRESULT* pResult)
+@@ -1949,7 +2043,8 @@ void CQListCtrl::OnSelectionChange(NMHDR* pNMHDR, LRESULT* pResult)
  		if (CGetSetOptions::m_bAllwaysShowDescription)
  		{
  			KillTimer(TIMER_SHOW_PROPERTIES);
@@ -1928,7 +2064,7 @@ index 3c9cf30..e6c6b33 100644
  		}
  		if (GetSelectedCount() > 0)
  			theApp.SetStatus(NULL, FALSE);
-@@ -2141,6 +2235,9 @@ void CQListCtrl::OnMouseMove(UINT nFlags, CPoint point)
+@@ -2141,6 +2236,9 @@ void CQListCtrl::OnMouseMove(UINT nFlags, CPoint point)
  		}
  	}
  
@@ -1938,7 +2074,7 @@ index 3c9cf30..e6c6b33 100644
  	CListCtrl::OnMouseMove(nFlags, point);
  }
  
-@@ -2331,4 +2428,253 @@ void CQListCtrl::OnMouseHWheel(UINT nFlags, short zDelta, CPoint pt)
+@@ -2331,4 +2429,279 @@ void CQListCtrl::OnMouseHWheel(UINT nFlags, short zDelta, CPoint pt)
  	}
  
  	//CListCtrl::OnMouseHWheel(nFlags, zDelta, pt);
@@ -1972,6 +2108,7 @@ index 3c9cf30..e6c6b33 100644
 +		if (m_gpu && m_gpuWarnings && CGetSetOptions::m_bDrawRTF)
 +			GpuWarning::Show(L"\u05D4\u05D0\u05E4\u05E9\u05E8\u05D5\u05EA Draw RTF text in list \u05DE\u05D5\u05D2\u05D3\u05E8\u05EA TRUE, \u05D5\u05DC\u05DB\u05DF \u05D4\u05E8\u05E9\u05D9\u05DE\u05D4 \u05DE\u05E6\u05D5\u05D9\u05E8\u05EA \u05D1-GDI.");
 +		Default();	// original path: the list view + OnCustomdrawList
++		m_textLayer.Hide();
 +		return;
 +	}
 +
@@ -1984,6 +2121,7 @@ index 3c9cf30..e6c6b33 100644
 +		if (m_gpuWarnings)
 +			GpuWarning::Show(L"\u05D4\u05E6\u05D9\u05D5\u05E8 \u05D1-GPU \u05E0\u05DB\u05E9\u05DC, \u05D5\u05D4\u05E8\u05E9\u05D9\u05DE\u05D4 \u05DE\u05E6\u05D5\u05D9\u05E8\u05EA \u05D1-GDI. \u05D4\u05E1\u05D9\u05D1\u05D4: " + m_gpu->Error());
 +		m_gpu.reset();	// no usable Direct2D: stay with GDI from now on
++		m_textLayer.Hide();
 +		Invalidate();
 +	}
 +}
@@ -2021,8 +2159,32 @@ index 3c9cf30..e6c6b33 100644
 +	const D2DList::Font font = D2DList::FromGdiFont(listFont);
 +	const D2DList::Font smallFont = D2DList::FromGdiFont(m_SmallFont ? m_SmallFont : listFont);
 +
-+	return m_gpu->Paint(m_hWnd, rows, font, smallFont,
-+		CGetSetOptions::m_Theme.MainWindowBG(), CGetSetOptions::m_Theme.SearchTextHighlight());
++	const COLORREF highlight = CGetSetOptions::m_Theme.SearchTextHighlight();
++
++	// Transparent window: the text goes to the opaque layer first, then the
++	// list paints only the backgrounds, so that there is never a frame without
++	// text.
++	int parts = D2DList::PART_ALL;
++	const bool wanted = m_textLayer.Wanted(m_hWnd);
++	if (wanted)
++	{
++		const bool presented = m_textLayer.Present(m_hWnd, [&](HDC layerDC, const RECT& area)
++		{
++			return m_gpu->PaintForeground(layerDC, area, rows, font, smallFont, highlight);
++		});
++		if (presented)
++			parts = D2DList::PART_BACKGROUND;
++		else if (m_gpuWarnings)
++			GpuWarning::Show(std::wstring(L"\u05DC\u05D0 \u05E0\u05D9\u05EA\u05DF \u05DC\u05D4\u05E9\u05D0\u05D9\u05E8 \u05D0\u05EA \u05D4\u05D8\u05E7\u05E1\u05D8 \u05D0\u05D8\u05D5\u05DD \u05D1\u05E9\u05E7\u05D9\u05E4\u05D5\u05EA, \u05D5\u05DC\u05DB\u05DF \u05D2\u05DD \u05D4\u05D5\u05D0 \u05E9\u05E7\u05D5\u05E3. \u05D4\u05E1\u05D9\u05D1\u05D4: ") + m_textLayer.Error() + L" " + m_gpu->Error());
++	}
++
++	const bool painted = m_gpu->Paint(m_hWnd, rows, font, smallFont,
++		CGetSetOptions::m_Theme.MainWindowBG(), highlight, parts);
++
++	// Hidden only after the list shows the text again.
++	if (!wanted || parts == D2DList::PART_ALL)
++		m_textLayer.Hide();
++	return painted;
 +}
 +
 +// The same row layout as OnCustomdrawList, collected as data.
@@ -2195,7 +2357,7 @@ index 3c9cf30..e6c6b33 100644
 +	}
 +}
 diff --git a/src/QListCtrl.h b/src/QListCtrl.h
-index 01ef076..0772fe5 100644
+index 01ef076..e432ad1 100644
 --- a/src/QListCtrl.h
 +++ b/src/QListCtrl.h
 @@ -3,6 +3,7 @@
@@ -2206,11 +2368,12 @@ index 01ef076..0772fe5 100644
  #endif // _MSC_VER > 1000
  // QListCtrl.h : header file
  //
-@@ -73,6 +74,17 @@ public:
+@@ -73,6 +74,18 @@ public:
  
  typedef CMap<long, long, CClipFormat, CClipFormat&> CMapIDtoCF;
  
 +namespace D2DList { class Painter; struct Row; }	// D2DList.h
++#include "TextLayer.h"
 +
 +// What DrawCopiedColorCode() found, when the GPU painter asks for it.
 +struct SwatchCapture
@@ -2224,11 +2387,12 @@ index 01ef076..0772fe5 100644
  class CQListCtrl : public CListCtrl
  {
  // Construction
-@@ -223,6 +235,16 @@ protected:
+@@ -223,6 +236,17 @@ protected:
  public:
  	afx_msg void OnKillFocus(CWnd* pNewWnd);
  	afx_msg void OnMouseHWheel(UINT nFlags, short zDelta, CPoint pt);
 +	std::unique_ptr<D2DList::Painter> m_gpu;	// null = paint with GDI
++	TextLayer::Layer m_textLayer;	// opaque text while the window is transparent
 +	SwatchCapture* m_swatchCapture = nullptr;
 +	bool UseGpu() const;
 +	bool m_gpuWarnings = true;	// report a fallback to GDI
@@ -2242,10 +2406,10 @@ index 01ef076..0772fe5 100644
  
  /////////////////////////////////////////////////////////////////////////////
 diff --git a/src/QPasteWnd.cpp b/src/QPasteWnd.cpp
-index 08fedfc..ebb68c4 100644
+index 08fedfc..c14ee34 100644
 --- a/src/QPasteWnd.cpp
 +++ b/src/QPasteWnd.cpp
-@@ -4,6 +4,11 @@
+@@ -4,6 +4,15 @@
  #include "stdafx.h"
  #include "..\Shared\Tokenizer.h"
  #include ".\qpastewnd.h"
@@ -2254,18 +2418,23 @@ index 08fedfc..ebb68c4 100644
 +
 +// Right-click menu toggle; outside all resource and dynamic command ranges.
 +#define ID_TRIM_COPIED_TEXT 0xBE00
++// "Always on top" transparency: one command for "as usual", then one per percent.
++#define ID_ON_TOP_TRANSPARENCY_SAME 0xBE10
++#define ID_ON_TOP_TRANSPARENCY_0    0xBE11
++#define ID_ON_TOP_TRANSPARENCY_90   (ID_ON_TOP_TRANSPARENCY_0 + 90)
  #include "ActionEnums.h"
  #include "CF_TextAggregator.h"
  #include "CF_UnicodeTextAggregator.h"
-@@ -101,6 +106,7 @@ BEGIN_MESSAGE_MAP(CQPasteWnd, CWndEx)
+@@ -101,6 +110,8 @@ BEGIN_MESSAGE_MAP(CQPasteWnd, CWndEx)
  	ON_WM_SETFOCUS()
  	ON_WM_KILLFOCUS()
  	ON_WM_ACTIVATE()
 +	ON_COMMAND(ID_TRIM_COPIED_TEXT, OnTrimCopiedText)
++	ON_COMMAND_RANGE(ID_ON_TOP_TRANSPARENCY_SAME, ID_ON_TOP_TRANSPARENCY_90, OnOnTopTransparency)
  	ON_COMMAND(ID_MENU_LINESPERROW_1, OnMenuLinesperrow1)
  	ON_COMMAND(ID_MENU_LINESPERROW_2, OnMenuLinesperrow2)
  	ON_COMMAND(ID_MENU_LINESPERROW_3, OnMenuLinesperrow3)
-@@ -406,6 +412,11 @@ int CQPasteWnd::OnCreate(LPCREATESTRUCT lpCreateStruct)
+@@ -406,6 +417,11 @@ int CQPasteWnd::OnCreate(LPCREATESTRUCT lpCreateStruct)
  		return -1;
  	}
  
@@ -2277,7 +2446,7 @@ index 08fedfc..ebb68c4 100644
  	HICON b = (HICON)LoadImage(AfxGetInstanceHandle(), MAKEINTRESOURCE(IDR_MAINFRAME), IMAGE_ICON, 64, 64, LR_SHARED);
  	SetIcon(b, TRUE);
  
-@@ -525,6 +536,19 @@ int CQPasteWnd::OnCreate(LPCREATESTRUCT lpCreateStruct)
+@@ -525,6 +541,19 @@ int CQPasteWnd::OnCreate(LPCREATESTRUCT lpCreateStruct)
  
  	InvalidateNc();
  
@@ -2297,7 +2466,7 @@ index 08fedfc..ebb68c4 100644
  	return 0;
  }
  
-@@ -741,6 +765,8 @@ void CQPasteWnd::MoveControls()
+@@ -741,6 +770,8 @@ void CQPasteWnd::MoveControls()
  		m_noSearchResultsStatic.ShowWindow(SW_HIDE);
  
  		m_lstHeader.MoveWindow(0, topOfListBox, cx + extraSize, cy - listBoxBottomOffset - topOfListBox + extraSize + 1);
@@ -2306,7 +2475,7 @@ index 08fedfc..ebb68c4 100644
  		
  		// Update modern scrollbar position and visibility (only if enabled)
  		if (CGetSetOptions::m_useModernScrollBar)
-@@ -1738,10 +1764,22 @@ void CQPasteWnd::ShowRightClickMenu()
+@@ -1738,10 +1769,22 @@ void CQPasteWnd::ShowRightClickMenu()
  			cmSubMenu->CheckMenuItem(ID_MENU_SHOWSTARREDCLIPS, MF_CHECKED);
  		}
  
@@ -2329,11 +2498,202 @@ index 08fedfc..ebb68c4 100644
  void CQPasteWnd::AddShowStarredClipsMenuItem(CMenu* pMenu)
  {
  	if (pMenu == NULL ||
+@@ -7278,6 +7321,8 @@ void CQPasteWnd::OnSystemButton()
+ 
+ 		SetMenuChecks(cmSubMenu);
+ 
++		AddOnTopTransparencyMenu(cmSubMenu);
++
+ 		cmSubMenu->TrackPopupMenu(TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RIGHTBUTTON, pp.x, pp.y, this, NULL);
+ 	}
+ }
+@@ -7888,14 +7933,33 @@ void CQPasteWnd::OnUpdateTransparency40(CCmdUI* pCmdUI)
+ 
+ bool CQPasteWnd::DoActionToggleTransparency()
+ {
+-	CGetSetOptions::SetEnableTransparency(!CGetSetOptions::GetEnableTransparency());
++	if (CGetSetOptions::m_bShowPersistent && CGetSetOptions::GetAlwaysOnTopTransparency() >= 0)
++		m_onTopTransparencyOff = !m_onTopTransparencyOff;
++	else
++		CGetSetOptions::SetEnableTransparency(!CGetSetOptions::GetEnableTransparency());
+ 	SetCurrentTransparency();
+ 
+ 	return true;
+ }
+ 
++// Increase / decrease changes the "always on top" value while it is in force.
++bool CQPasteWnd::StepTransparency(int delta)
++{
++	long onTop = CGetSetOptions::GetAlwaysOnTopTransparency();
++	if (!CGetSetOptions::m_bShowPersistent || onTop < 0)
++		return false;
++	onTop += delta;
++	CGetSetOptions::SetAlwaysOnTopTransparency(onTop < 0 ? 0 : (onTop > 90 ? 90 : onTop));
++	m_onTopTransparencyOff = false;
++	SetCurrentTransparency();
++	return true;
++}
++
+ bool CQPasteWnd::DoActionIncreaseTransparency()
+ {
++	if (StepTransparency(5))
++		return true;
++
+ 	int current = CGetSetOptions::GetTransparencyPercent();
+ 	current += 5;
+ 	current = min(current, 100);
+@@ -7906,6 +7970,9 @@ bool CQPasteWnd::DoActionIncreaseTransparency()
+ 
+ bool CQPasteWnd::DoActionDecreaseTransparency()
+ {
++	if (StepTransparency(-5))
++		return true;
++
+ 	int current = CGetSetOptions::GetTransparencyPercent();
+ 	current -= 5;
+ 	current = max(current, 0);
+@@ -8323,35 +8390,102 @@ void CQPasteWnd::SetTransparency(int percent)
+ 	{
+ 		CGetSetOptions::SetTransparencyPercent(percent);
+ 		CGetSetOptions::SetEnableTransparency(TRUE);
+-
+-		m_Alpha.SetTransparent(TRUE);
+-
+-		float fPercent = percent / (float)100.0;
+-
+-		m_Alpha.SetOpacity(OPACITY_MAX - (int)(fPercent * OPACITY_MAX));
+ 	}
+ 	else
+ 	{
+ 		CGetSetOptions::SetEnableTransparency(FALSE);
+-		m_Alpha.SetTransparent(FALSE);
+ 	}
++	SetCurrentTransparency();
++}
++
++// The transparency in force now: "always on top" may have its own value.
++int CQPasteWnd::CurrentTransparencyPercent() const
++{
++	if (CGetSetOptions::m_bShowPersistent)
++	{
++		const long onTop = CGetSetOptions::GetAlwaysOnTopTransparency();
++		if (onTop >= 0)
++			return m_onTopTransparencyOff ? 0 : (int)onTop;
++	}
++	return CGetSetOptions::GetEnableTransparency() ? (int)CGetSetOptions::GetTransparencyPercent() : 0;
+ }
+ 
+ void CQPasteWnd::SetCurrentTransparency()
+ {
+-	//Set the transparency
+-	if (CGetSetOptions::GetEnableTransparency())
++	int percent = CurrentTransparencyPercent();
++	percent = percent < 0 ? 0 : (percent > 100 ? 100 : percent);
++
++	// GPU list only: the text stays opaque ("TransparencyKeepText" = 0 turns
++	// this off).
++	TextLayer::Request(m_hWnd, percent > 0 &&
++		CGetSetOptions::GetProfileLong(_T("TransparencyKeepText"), 1) != 0);
++
++	const float fPercent = percent / (float)100.0;
++	WindowFade::SetTarget(m_hWnd, (BYTE)(OPACITY_MAX - (int)(fPercent * OPACITY_MAX)));
++
++	if (::IsWindow(m_lstHeader.GetSafeHwnd()))
++		m_lstHeader.Invalidate(FALSE);
++}
++
++void CQPasteWnd::OnOnTopTransparency(UINT id)
++{
++	CGetSetOptions::SetAlwaysOnTopTransparency(
++		id == ID_ON_TOP_TRANSPARENCY_SAME ? -1 : (long)(id - ID_ON_TOP_TRANSPARENCY_0));
++	m_onTopTransparencyOff = false;
++	SetCurrentTransparency();
++}
++
++// Finds the submenu that holds the command 'id', and where it sits.
++static bool FindSubMenuOf(HMENU menu, UINT id, HMENU& parent, int& position)
++{
++	for (int i = 0, count = ::GetMenuItemCount(menu); i < count; ++i)
+ 	{
+-		m_Alpha.SetTransparent(TRUE);
++		HMENU sub = ::GetSubMenu(menu, i);
++		if (sub == NULL)
++			continue;
++		for (int k = 0, items = ::GetMenuItemCount(sub); k < items; ++k)
++			if (::GetMenuItemID(sub, k) == id)
++			{
++				parent = menu;
++				position = i;
++				return true;
++			}
++		if (FindSubMenuOf(sub, id, parent, position))
++			return true;
++	}
++	return false;
++}
+ 
+-		float fPercent = CGetSetOptions::GetTransparencyPercent() / (float)100.0;
++// A second transparency submenu, for "always on top", after the usual one.
++void CQPasteWnd::AddOnTopTransparencyMenu(CMenu* pMenu)
++{
++	const long current = CGetSetOptions::GetAlwaysOnTopTransparency();
+ 
+-		m_Alpha.SetOpacity(OPACITY_MAX - (int)(fPercent * OPACITY_MAX));
++	CMenu sub;
++	if (!sub.CreatePopupMenu())
++		return;
++	sub.AppendMenu(MF_STRING | (current < 0 ? MF_CHECKED : MF_UNCHECKED), ID_ON_TOP_TRANSPARENCY_SAME,
++		L"\u05DB\u05DE\u05D5 \u05D1\u05DE\u05E6\u05D1 \u05E8\u05D2\u05D9\u05DC");
++	sub.AppendMenu(MF_SEPARATOR);
++	const int values[] = { 0, 5, 10, 15, 20, 25, 30, 35, 40, 50, 60, 70 };
++	for (int value : values)
++	{
++		CString text;
++		if (value == 0)
++			text = L"\u05DC\u05DC\u05D0";
++		else
++			text.Format(_T("%d %%"), value);
++		sub.AppendMenu(MF_STRING | (current == value ? MF_CHECKED : MF_UNCHECKED),
++			ID_ON_TOP_TRANSPARENCY_0 + value, text);
+ 	}
++
++	const wchar_t* title = L"\u05E9\u05E7\u05D9\u05E4\u05D5\u05EA \u05D1\"\u05EA\u05DE\u05D9\u05D3 \u05DE\u05E2\u05DC \u05D7\u05DC\u05D5\u05E0\u05D5\u05EA \u05D0\u05D7\u05E8\u05D9\u05DD\"";
++	HMENU parent = NULL;
++	int position = 0;
++	if (FindSubMenuOf(pMenu->GetSafeHmenu(), ID_MENU_TRANSPARENCY_NONE, parent, position))
++		::InsertMenuW(parent, position + 1, MF_BYPOSITION | MF_POPUP | MF_STRING, (UINT_PTR)sub.Detach(), title);
+ 	else
+-	{
+-		m_Alpha.SetTransparent(FALSE);
+-	}
++		pMenu->AppendMenu(MF_POPUP | MF_STRING, (UINT_PTR)sub.Detach(), title);
+ }
+ 
+ void CQPasteWnd::OnTransparencyIncrease()
 diff --git a/src/QPasteWnd.h b/src/QPasteWnd.h
-index 2a42b5e..0878861 100644
+index 2a42b5e..81fc414 100644
 --- a/src/QPasteWnd.h
 +++ b/src/QPasteWnd.h
-@@ -356,6 +356,7 @@ protected:
+@@ -314,6 +314,10 @@ public:
+ 	bool DoActionToggleTransparency();
+ 	bool DoActionIncreaseTransparency();
+ 	bool DoActionDecreaseTransparency();
++	bool StepTransparency(int delta);
++	void AddOnTopTransparencyMenu(CMenu* pMenu);
++	afx_msg void OnOnTopTransparency(UINT id);
++	bool m_onTopTransparencyOff = false;	// toggled off for this run
+ 	bool DoActionEmailTo();
+ 	bool DoActionGmail();
+ 	bool DoActionEmailToAttachExport();
+@@ -346,6 +350,7 @@ public:
+ 	void ShowRightClickMenu();
+ 
+ 	void SetCurrentTransparency();
++	int CurrentTransparencyPercent() const;
+ 
+     // Generated message map functions
+ protected:
+@@ -356,6 +361,7 @@ protected:
      afx_msg void OnSetFocus(CWnd *pOldWnd);
  	afx_msg void OnKillFocus(CWnd *pOldWnd);
      afx_msg void OnActivate(UINT nState, CWnd *pWndOther, BOOL bMinimized);
@@ -3248,6 +3608,405 @@ index 0000000..989381a
 +        UpdateRim(w, *st);
 +    }
 +}
+diff --git a/src/TextLayer.h b/src/TextLayer.h
+new file mode 100644
+index 0000000..7631b33
+--- /dev/null
++++ b/src/TextLayer.h
+@@ -0,0 +1,393 @@
++// TextLayer.h - keeps the text of the clip list opaque while the paste window
++// is transparent. Pure Win32, header-only; no MFC.
++//
++// The window's transparency is one value for everything it shows, so the text
++// cannot be excluded from it. Instead the list paints only its row backgrounds,
++// and the text (with the icons and thumbnails) is drawn into a second window
++// with per-pixel alpha that lies exactly on the list. That window is owned by
++// the paste window, ignores the mouse, and follows the paste window's position,
++// visibility and open animation. While the window is dragged or resized the
++// layer is off and the list paints everything itself, so nothing can lag.
++//
++// Window properties used (on the paste window):
++//   DittoTextLayerOn  set by the paste window while the layer is wanted
++//   DittoFadeLevel    set by WindowFade.h: 1 + opacity during the animation
++//   DittoTextLayer    the layer window, so that WindowFade.h can move it
++#pragma once
++
++#include <windows.h>
++#include <commctrl.h>
++#include <vector>
++
++#ifdef _MSC_VER
++#pragma comment(lib, "comctl32.lib")
++#endif
++
++namespace TextLayer
++{
++    inline UINT BatchMessage() { static const UINT m = RegisterWindowMessageW(L"DittoFrameBatch"); return m; }
++    inline UINT SyncMessage() { static const UINT m = RegisterWindowMessageW(L"DittoFrameSync"); return m; }
++
++    // The paste window tells whether the text should be kept opaque now.
++    inline void Request(HWND paste, bool on)
++    {
++        if (on)
++            SetPropW(paste, L"DittoTextLayerOn", (HANDLE)1);
++        else
++            RemovePropW(paste, L"DittoTextLayerOn");
++    }
++
++    class Layer
++    {
++    public:
++        Layer() = default;
++        Layer(const Layer&) = delete;
++        Layer& operator=(const Layer&) = delete;
++        ~Layer() { Detach(); }
++
++        // Should this paint of the list go to the layer?
++        bool Wanted(HWND list) const
++        {
++            const HWND paste = GetAncestor(list, GA_ROOT);
++            return !m_failed && !m_moving && paste != list && GetPropW(paste, L"DittoTextLayerOn") != NULL;
++        }
++
++        // Why the layer could not be used (empty while it works).
++        const wchar_t* Error() const { return m_failed ? m_error : L""; }
++
++        // draw(dc, area) paints the whole foreground, premultiplied, into a 32-bit
++        // bitmap of the list's client size that is selected in dc. Returns false
++        // if the list has to paint the text itself.
++        template <class Draw> bool Present(HWND list, Draw draw)
++        {
++            if (!Attach(list))
++                return false;
++
++            RECT client;
++            GetClientRect(list, &client);
++            if (client.right <= 0 || client.bottom <= 0)
++            {
++                Hide();
++                return true;            // nothing to see either way
++            }
++            if (!Bitmap(client.right, client.bottom))
++                return Fail(L"CreateDIBSection failed");
++
++            if (!draw(m_dc, client))
++                return Fail(L"drawing the text failed");
++            GdiFlush();
++
++            POINT at = { 0, 0 }, source = { 0, 0 };
++            ClientToScreen(list, &at);
++            SIZE size = { m_width, m_height };
++            const BYTE alpha = FadeLevel();
++            BLENDFUNCTION blend = { AC_SRC_OVER, 0, alpha, AC_SRC_ALPHA };
++            if (!UpdateLayeredWindow(m_window, NULL, &at, &size, m_dc, &source, 0, &blend, ULW_ALPHA))
++                return Fail(L"UpdateLayeredWindow failed");
++            m_alpha = alpha;
++            m_ready = true;
++            Place();
++            return true;
++        }
++
++        void Hide()
++        {
++            m_ready = false;            // the picture is out of date from now on
++            if (m_window && IsWindowVisible(m_window))
++                ShowWindow(m_window, SW_HIDE);
++        }
++
++        HWND Window() const { return m_window; }
++
++        void Detach()
++        {
++            for (HWND child : m_children)
++                if (IsWindow(child))
++                    RemoveWindowSubclass(child, ChildProc, Id);
++            m_children.clear();
++            if (m_paste && IsWindow(m_paste))
++            {
++                RemoveWindowSubclass(m_paste, PasteProc, Id);
++                RemovePropW(m_paste, L"DittoTextLayer");
++            }
++            m_paste = m_list = NULL;
++            if (m_window && IsWindow(m_window))
++                DestroyWindow(m_window);
++            m_window = NULL;
++            m_ready = false;
++            FreeBitmap();
++            if (m_region)
++                DeleteObject(m_region);
++            m_region = NULL;
++        }
++
++    private:
++        static const UINT_PTR Id = 3;
++
++        bool Fail(const wchar_t* why)
++        {
++            m_failed = true;
++            m_error = why;
++            Hide();
++            return false;
++        }
++
++        bool Attach(HWND list)
++        {
++            const HWND paste = GetAncestor(list, GA_ROOT);
++            if (m_window && (m_list != list || m_paste != paste || !IsWindow(m_window)))
++                Detach();
++            if (!m_window)
++            {
++                WNDCLASSW wc = {};
++                wc.lpfnWndProc = DefWindowProcW;
++                wc.hInstance = GetModuleHandleW(NULL);
++                wc.lpszClassName = L"DittoTextLayer";
++                RegisterClassW(&wc);                    // fails harmlessly if present
++                m_window = CreateWindowExW(
++                    WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
++                    wc.lpszClassName, L"", WS_POPUP, 0, 0, 0, 0, paste, NULL, wc.hInstance, NULL);
++                if (!m_window)
++                    return Fail(L"CreateWindowEx failed");
++                m_list = list;
++                m_paste = paste;
++                if (!SetWindowSubclass(paste, PasteProc, Id, (DWORD_PTR)this))
++                    return Fail(L"SetWindowSubclass failed");
++                SetPropW(paste, L"DittoTextLayer", m_window);
++            }
++            // Controls that can cover the list (scrollbars, messages): when one
++            // of them appears, moves or goes, the layer's shape changes.
++            for (HWND child = GetWindow(paste, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT))
++            {
++                DWORD_PTR data = 0;
++                if (child == list || GetWindowSubclass(child, ChildProc, Id, &data))
++                    continue;
++                if (SetWindowSubclass(child, ChildProc, Id, (DWORD_PTR)this))
++                    m_children.push_back(child);
++            }
++            return true;
++        }
++
++        bool Bitmap(int width, int height)
++        {
++            if (m_bitmap && width == m_width && height == m_height)
++                return true;
++            FreeBitmap();
++            BITMAPINFO bi = {};
++            bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
++            bi.bmiHeader.biWidth = width;
++            bi.bmiHeader.biHeight = -height;            // top-down
++            bi.bmiHeader.biPlanes = 1;
++            bi.bmiHeader.biBitCount = 32;
++            m_dc = CreateCompatibleDC(NULL);
++            if (m_dc)
++                m_bitmap = CreateDIBSection(m_dc, &bi, DIB_RGB_COLORS, &m_bits, NULL, 0);
++            if (!m_bitmap)
++            {
++                FreeBitmap();
++                return false;
++            }
++            m_old = SelectObject(m_dc, m_bitmap);
++            m_width = width;
++            m_height = height;
++            return true;
++        }
++
++        void FreeBitmap()
++        {
++            if (m_bitmap)
++            {
++                SelectObject(m_dc, m_old);
++                DeleteObject(m_bitmap);
++            }
++            if (m_dc)
++                DeleteDC(m_dc);
++            m_dc = NULL;
++            m_bitmap = NULL;
++            m_bits = NULL;
++            m_width = m_height = 0;
++        }
++
++        BYTE FadeLevel() const
++        {
++            const INT_PTR level = (INT_PTR)GetPropW(m_paste, L"DittoFadeLevel");
++            return level > 0 ? (BYTE)(level - 1 > 255 ? 255 : level - 1) : 255;
++        }
++
++        // Shape of the layer: what is really visible of the list.
++        void Shape()
++        {
++            RECT client;
++            GetClientRect(m_list, &client);
++            POINT origin = { 0, 0 };
++            ClientToScreen(m_list, &origin);
++
++            HRGN region = CreateRectRgn(0, 0, client.right, client.bottom);
++            HRGN part = CreateRectRgn(0, 0, 0, 0);
++            auto combine = [&](const RECT& screen, int mode)
++            {
++                SetRectRgn(part, screen.left - origin.x, screen.top - origin.y,
++                           screen.right - origin.x, screen.bottom - origin.y);
++                CombineRgn(region, region, part, mode);
++            };
++
++            const HWND parent = GetParent(m_list);
++            RECT r;
++            GetClientRect(parent, &r);
++            MapWindowPoints(parent, NULL, (POINT*)&r, 2);
++            combine(r, RGN_AND);                        // the list is wider than its parent
++
++            // The regions of the list (hidden scrollbar) and of the paste
++            // window (rounded corners), both relative to their window.
++            const HWND shaped[2] = { m_list, m_paste };
++            for (HWND w : shaped)
++                if (GetWindowRgn(w, part) != ERROR)
++                {
++                    GetWindowRect(w, &r);
++                    OffsetRgn(part, r.left - origin.x, r.top - origin.y);
++                    CombineRgn(region, region, part, RGN_AND);
++                }
++
++            for (HWND above = GetWindow(m_list, GW_HWNDPREV); above; above = GetWindow(above, GW_HWNDPREV))
++                if (IsWindowVisible(above))
++                {
++                    GetWindowRect(above, &r);
++                    combine(r, RGN_DIFF);
++                }
++            DeleteObject(part);
++
++            if (m_region && EqualRgn(m_region, region))
++            {
++                DeleteObject(region);
++                return;
++            }
++            if (!m_region)
++                m_region = CreateRectRgn(0, 0, 0, 0);
++            CombineRgn(m_region, region, NULL, RGN_COPY);
++            SetWindowRgn(m_window, region, TRUE);       // the system owns 'region'
++        }
++
++        // Directly above the paste window, below its tooltips and popups.
++        void Order()
++        {
++            HWND above = GetWindow(m_paste, GW_HWNDPREV);
++            if (above == m_window)
++                return;
++            const bool topmost = (GetWindowLongPtrW(m_paste, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
++            if (!above || (!topmost && (GetWindowLongPtrW(above, GWL_EXSTYLE) & WS_EX_TOPMOST)))
++                above = HWND_TOP;
++            SetWindowPos(m_window, above, 0, 0, 0, 0,
++                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
++        }
++
++        void Place()
++        {
++            if (!IsWindowVisible(m_paste) || IsIconic(m_paste))
++            {
++                if (IsWindowVisible(m_window))
++                    ShowWindow(m_window, SW_HIDE);
++                return;
++            }
++            Shape();
++            if (!IsWindowVisible(m_window))
++                ShowWindow(m_window, SW_SHOWNA);
++            Order();
++        }
++
++        // Position and opacity only; the picture stays.
++        void Follow()
++        {
++            if (!m_window || !m_ready)
++                return;
++            POINT at = { 0, 0 };
++            ClientToScreen(m_list, &at);
++            RECT now;
++            GetWindowRect(m_window, &now);
++            const BYTE alpha = FadeLevel();
++            if (alpha != m_alpha || now.left != at.x || now.top != at.y)
++            {
++                BLENDFUNCTION blend = { AC_SRC_OVER, 0, alpha, AC_SRC_ALPHA };
++                if (UpdateLayeredWindow(m_window, NULL, &at, NULL, NULL, NULL, 0, &blend, ULW_ALPHA))
++                    m_alpha = alpha;
++            }
++            Place();
++        }
++
++        static LRESULT CALLBACK PasteProc(HWND w, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR data)
++        {
++            Layer* self = (Layer*)data;
++            if (msg == WM_NCDESTROY)
++            {
++                self->Detach();
++                RemovePropW(w, L"DittoTextLayerOn");
++                return DefSubclassProc(w, msg, wp, lp);
++            }
++            if (msg == BatchMessage())
++                self->m_hold = wp != 0;
++
++            if ((msg == WM_MOVING || msg == WM_SIZING) && !self->m_moving)
++            {
++                // The list takes the text back before the window moves.
++                self->m_moving = true;
++                if (self->m_window && IsWindowVisible(self->m_window))
++                    RedrawWindow(self->m_list, NULL, NULL, RDW_INVALIDATE | RDW_UPDATENOW);
++                self->Hide();
++            }
++
++            const LRESULT result = DefSubclassProc(w, msg, wp, lp);
++
++            if (msg == WM_EXITSIZEMOVE && self->m_moving)
++            {
++                self->m_moving = false;
++                InvalidateRect(self->m_list, NULL, FALSE);
++            }
++            else if (msg == WM_WINDOWPOSCHANGED)
++            {
++                const WINDOWPOS* pos = (const WINDOWPOS*)lp;
++                // A window shown or resized again does not always repaint.
++                if ((pos->flags & SWP_SHOWWINDOW) || !(pos->flags & SWP_NOSIZE))
++                    InvalidateRect(self->m_list, NULL, FALSE);
++                if (pos->flags & SWP_HIDEWINDOW)
++                    self->Hide();
++                else if (!self->m_hold)
++                    self->Follow();
++            }
++            else if (msg == SyncMessage() || (msg == BatchMessage() && !self->m_hold))
++                self->Follow();
++            return result;
++        }
++
++        static LRESULT CALLBACK ChildProc(HWND w, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR data)
++        {
++            Layer* self = (Layer*)data;
++            if (msg == WM_NCDESTROY)
++            {
++                for (size_t i = 0; i < self->m_children.size(); ++i)
++                    if (self->m_children[i] == w)
++                    {
++                        self->m_children.erase(self->m_children.begin() + i);
++                        break;
++                    }
++                RemoveWindowSubclass(w, ChildProc, id);
++                return DefSubclassProc(w, msg, wp, lp);
++            }
++            const LRESULT result = DefSubclassProc(w, msg, wp, lp);
++            if (msg == WM_WINDOWPOSCHANGED && self->m_window && IsWindowVisible(self->m_window))
++                self->Shape();
++            return result;
++        }
++
++        HWND m_window = NULL, m_list = NULL, m_paste = NULL;
++        HDC m_dc = NULL;
++        HBITMAP m_bitmap = NULL;
++        HGDIOBJ m_old = NULL;
++        void* m_bits = NULL;
++        HRGN m_region = NULL;               // copy of the applied shape
++        int m_width = 0, m_height = 0;
++        BYTE m_alpha = 0;
++        bool m_ready = false;               // the picture matches the list
++        bool m_moving = false, m_hold = false, m_failed = false;
++        const wchar_t* m_error = L"";
++        std::vector<HWND> m_children;
++    };
++}
 diff --git a/src/ToolTipEx.cpp b/src/ToolTipEx.cpp
 index db7cb91..979cef1 100644
 --- a/src/ToolTipEx.cpp
@@ -3343,10 +4102,10 @@ index 08c6d68..95b5605 100644
  
 diff --git a/src/WindowFade.h b/src/WindowFade.h
 new file mode 100644
-index 0000000..db6dda9
+index 0000000..95e75ac
 --- /dev/null
 +++ b/src/WindowFade.h
-@@ -0,0 +1,496 @@
+@@ -0,0 +1,554 @@
 +// WindowFade.h - open / close animation for a popup window. Pure Win32.
 +//
 +// Call Attach() once; every ShowWindow / hide of the window is then animated,
@@ -3685,11 +4444,39 @@ index 0000000..db6dda9
 +    }
 +
 +    // ------------------------------------------------------------- the window
++    // Opacity of the animation itself (0..255), apart from the window's own
++    // transparency: the opaque text layer (TextLayer.h) follows it.
++    inline void SetLevel(HWND w, int level)
++    {
++        SetPropW(w, L"DittoFadeLevel", (HANDLE)(INT_PTR)(1 + level));
++    }
++
 +    inline void Finish(HWND w, State& st)
 +    {
 +        st.pending = st.running = false;
 +        ++st.generation;
++        RemovePropW(w, L"DittoFadeLevel");
 +        SetAlpha(w, st.target);
++    }
++
++    // Moves the window together with its shadow and text layer in one
++    // operation, so that they cannot be seen apart for a frame.
++    inline void SlideTo(HWND w, int x, int y, int dy)
++    {
++        const HWND followers[2] = { (HWND)GetPropW(w, L"DittoRim"), (HWND)GetPropW(w, L"DittoTextLayer") };
++        const UINT flags = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
++        HDWP all = BeginDeferWindowPos(3);
++        if (all)
++            all = DeferWindowPos(all, w, NULL, x, y, 0, 0, flags);
++        for (HWND f : followers)
++            if (all && f && IsWindow(f))
++            {
++                RECT r;
++                GetWindowRect(f, &r);
++                all = DeferWindowPos(all, f, NULL, r.left, r.top + dy, 0, 0, flags);
++            }
++        if (!all || !EndDeferWindowPos(all))
++            SetWindowPos(w, NULL, x, y, 0, 0, flags);
 +    }
 +
 +    inline void Step(HWND w, State& st)
@@ -3707,6 +4494,7 @@ index 0000000..db6dda9
 +
 +        const double t = (Now() - (double)st.start) / st.openMs;
 +        const double e = EaseOut(t);
++        SetLevel(w, (int)(255 * e + 0.5));
 +        if (st.slideActive)
 +        {
 +            RECT rc;
@@ -3717,7 +4505,7 @@ index 0000000..db6dda9
 +            {
 +                const int y = st.base.y + (int)((1.0 - e) * st.slide + 0.5);
 +                if (y != st.last.y)
-+                    SetWindowPos(w, NULL, st.base.x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
++                    SlideTo(w, st.base.x, y, y - st.last.y);
 +                st.last.x = st.base.x;
 +                st.last.y = y;
 +            }
@@ -3796,6 +4584,7 @@ index 0000000..db6dda9
 +                    alpha = 255;
 +                st->target = alpha;
 +                st->pending = true;
++                SetLevel(w, 0);
 +                SetAlpha(w, 0);
 +            }
 +            else if ((pos->flags & SWP_HIDEWINDOW) && IsWindowVisible(w))
@@ -3811,6 +4600,7 @@ index 0000000..db6dda9
 +        else if (msg == WM_NCDESTROY)
 +        {
 +            RemoveWindowSubclass(w, Proc, id);
++            RemovePropW(w, L"DittoFadeLevel");
 +            delete st;
 +            return DefSubclassProc(w, msg, wp, lp);
 +        }
@@ -3820,6 +4610,33 @@ index 0000000..db6dda9
 +        if (msg == WM_WINDOWPOSCHANGED && st->pending && (((const WINDOWPOS*)lp)->flags & SWP_SHOWWINDOW))
 +            PostMessageW(w, FrameMessage(), (WPARAM)-1, 0);     // after the caller is done
 +        return result;
++    }
++
++    // Changes the window's own transparency (255 = opaque). This is the only
++    // way it may be done: writing to the window directly during the opening
++    // animation shows it fully for a moment, which looks like a jump.
++    inline void SetTarget(HWND w, BYTE alpha)
++    {
++        DWORD_PTR data = 0;
++        State* st = GetWindowSubclass(w, Proc, 2, &data) ? (State*)data : NULL;
++        if (st && (st->pending || st->running))
++        {
++            st->target = alpha;                 // the animation ends there
++            return;
++        }
++        const LONG_PTR style = GetWindowLongPtrW(w, GWL_EXSTYLE);
++        if (alpha < 255)
++        {
++            if (!(style & WS_EX_LAYERED))
++                SetWindowLongPtrW(w, GWL_EXSTYLE, style | WS_EX_LAYERED);
++            SetAlpha(w, alpha);
++        }
++        else if (style & WS_EX_LAYERED)
++        {
++            SetWindowLongPtrW(w, GWL_EXSTYLE, style & ~(LONG_PTR)WS_EX_LAYERED);
++            RedrawWindow(w, NULL, NULL, RDW_ERASE | RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN);
++            SendMessageW(w, SyncMessage(), 0, 0);
++        }
 +    }
 +
 +    // ms = 0 turns that animation off. slide is in pixels (0 = fade only).
