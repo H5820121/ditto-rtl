@@ -2549,7 +2549,7 @@ index 9f1196f..80ec10d 100644
  	static long m_nLinesPerRow;
  	static BOOL SetLinesPerRow(long lLines);
 diff --git a/src/QListCtrl.cpp b/src/QListCtrl.cpp
-index 3c9cf30..9e62a60 100644
+index 3c9cf30..658f511 100644
 --- a/src/QListCtrl.cpp
 +++ b/src/QListCtrl.cpp
 @@ -10,6 +10,10 @@
@@ -2761,7 +2761,7 @@ index 3c9cf30..9e62a60 100644
  	CListCtrl::OnMouseMove(nFlags, point);
  }
  
-@@ -2331,4 +2433,296 @@ void CQListCtrl::OnMouseHWheel(UINT nFlags, short zDelta, CPoint pt)
+@@ -2331,4 +2433,302 @@ void CQListCtrl::OnMouseHWheel(UINT nFlags, short zDelta, CPoint pt)
  	}
  
  	//CListCtrl::OnMouseHWheel(nFlags, zDelta, pt);
@@ -2878,6 +2878,12 @@ index 3c9cf30..9e62a60 100644
 +	if (!wanted || parts == D2DList::PART_ALL)
 +		m_textLayer.Hide();
 +	return painted;
++}
++
++void CQListCtrl::SetTransparent(bool on)
++{
++	if (m_gpu)
++		m_gpu->SetGrayscale(m_grayscaleSetting || on);
 +}
 +
 +// The same row layout as OnCustomdrawList, collected as data.
@@ -3061,7 +3067,7 @@ index 3c9cf30..9e62a60 100644
 +	}
 +}
 diff --git a/src/QListCtrl.h b/src/QListCtrl.h
-index 01ef076..2772afc 100644
+index 01ef076..6d15a72 100644
 --- a/src/QListCtrl.h
 +++ b/src/QListCtrl.h
 @@ -3,6 +3,7 @@
@@ -3104,7 +3110,7 @@ index 01ef076..2772afc 100644
 +	void BuildRow(int nItem, CDC& dc, int visibleLeft, int visibleRight, D2DList::Row& row);
 +	// A transparent window needs grayscale smoothing: ClearType is meant for
 +	// opaque backgrounds.
-+	void SetTransparent(bool on) { if (m_gpu) m_gpu->SetGrayscale(m_grayscaleSetting || on); }
++	void SetTransparent(bool on);
 +	bool m_grayscaleSetting = false;	// "GpuGrayscaleText"
 +	long m_selectionRadius = 0;		// "SelectionCornerRadius", 0 = square
 +	afx_msg void OnPaint();
