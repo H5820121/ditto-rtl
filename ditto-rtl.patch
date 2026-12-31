@@ -1,3 +1,295 @@
+diff --git a/src/AdvGeneral.cpp b/src/AdvGeneral.cpp
+index 78c122c..ccff90c 100644
+--- a/src/AdvGeneral.cpp
++++ b/src/AdvGeneral.cpp
+@@ -164,6 +164,217 @@ END_MESSAGE_MAP()
+ #define SETTING_USE_MODERN_SCROLLBAR 110
+ #define SETTING_ENFORCE_CLIPBOARD_IGNORE_FORMATS 111
+ 
++// ------------------------------------------- the settings of the RTL / GPU patch
++namespace
++{
++	enum RtlType { RTL_BOOL, RTL_NUMBER, RTL_TEXT, RTL_CHOICE };
++
++	struct RtlSetting
++	{
++		const TCHAR* key;			// registry value (or Ditto.Settings entry)
++		const TCHAR* name;			// shown in the grid; * = restart needed
++		RtlType type;
++		long def, lowest, highest;
++		const TCHAR* choices[3];	// RTL_CHOICE only
++		long values[3];
++		const wchar_t* hebrew;		// description
++		const wchar_t* english;
++	};
++
++	const RtlSetting RTL_SETTINGS[] = {
++		{ _T("ShowQuickPastePosition"), _T("Window position when opened"), RTL_CHOICE, POS_AT_CURSOR, 0, 0,
++			{ _T("At mouse cursor"), _T("At text caret"), _T("At previous position") }, { POS_AT_CURSOR, POS_AT_CARET, POS_AT_PREVIOUS },
++			L"\u05D4\u05D9\u05DB\u05DF \u05D9\u05D9\u05E4\u05EA\u05D7 \u05D7\u05DC\u05D5\u05DF \u05E8\u05E9\u05D9\u05DE\u05EA \u05D4\u05D4\u05E2\u05EA\u05E7\u05D5\u05EA: \u05DC\u05D9\u05D3 \u05E1\u05DE\u05DF \u05D4\u05E2\u05DB\u05D1\u05E8, \u05DC\u05D9\u05D3 \u05E1\u05DE\u05DF \u05D4\u05D8\u05E7\u05E1\u05D8, \u05D0\u05D5 \u05D1\u05DE\u05E7\u05D5\u05DD \u05D4\u05D0\u05D7\u05E8\u05D5\u05DF \u05E9\u05D1\u05D5 \u05D4\u05D9\u05D4.",
++			L"Where the clip list opens: at the mouse cursor, at the text caret, or where it was last." },
++		{ _T("SelectTopOnShow"), _T("Select the top of the list on every open"), RTL_BOOL, RtlDefaults::SelectTopOnShow, 0, 1,
++			{  }, {  },
++			L"\u05D1\u05DB\u05DC \u05E4\u05E2\u05DD \u05E9\u05D4\u05D7\u05DC\u05D5\u05DF \u05DE\u05D5\u05E4\u05D9\u05E2, \u05DE\u05DC\u05D1\u05DF \u05D4\u05D1\u05D7\u05D9\u05E8\u05D4 \u05D7\u05D5\u05D6\u05E8 \u05DC\u05EA\u05D7\u05D9\u05DC\u05EA \u05D4\u05E8\u05E9\u05D9\u05DE\u05D4. \u05D0\u05E4\u05E9\u05E8 \u05D2\u05DD \u05DE\u05EA\u05E4\u05E8\u05D9\u05D8 \"\u05D0\u05E4\u05E9\u05E8\u05D5\u05D9\u05D5\u05EA \u05DE\u05D4\u05D9\u05E8\u05D5\u05EA\".",
++			L"Every time the window appears, the selection returns to the start of the list." },
++		{ _T("SelectionCornerRadius"), _T("Selected row corner radius (0 = square) *"), RTL_NUMBER, RtlDefaults::SelectionCornerRadius, 0, 100,
++			{  }, {  },
++			L"\u05E2\u05D9\u05D2\u05D5\u05DC \u05D4\u05E4\u05D9\u05E0\u05D5\u05EA \u05E9\u05DC \u05DE\u05DC\u05D1\u05DF \u05D4\u05D1\u05D7\u05D9\u05E8\u05D4, \u05D1\u05E1\u05D2\u05E0\u05D5\u05DF squircle \u05D1\u05D4\u05D7\u05DC\u05E7\u05D4 \u05DE\u05E8\u05D1\u05D9\u05EA. 0 = \u05DE\u05DC\u05D1\u05DF \u05D9\u05E9\u05E8. \u05E2\u05E8\u05DA \u05D2\u05D3\u05D5\u05DC = \u05E2\u05D9\u05D2\u05D5\u05DC \u05D2\u05D3\u05D5\u05DC \u05D9\u05D5\u05EA\u05E8 (\u05E2\u05D3 \u05D7\u05E6\u05D9 \u05DE\u05D2\u05D5\u05D1\u05D4 \u05D4\u05E9\u05D5\u05E8\u05D4). \u05D1\u05DE\u05E6\u05D1 GPU \u05D1\u05DC\u05D1\u05D3.",
++			L"Rounded corners of the selected row (smoothest squircle). 0 = square. Up to half the row height. GPU drawing only." },
++		{ _T("CornerStyle"), _T("Corner algorithm (all rounded corners) *"), RTL_CHOICE, RtlDefaults::CornerStyle, 0, 0,
++			{ _T("Squircle (superellipse)"), _T("Apple Bezier"), _T("Figma smoothing") }, { CornerShape::SUPERELLIPSE, CornerShape::APPLE, CornerShape::FIGMA },
++			L"\u05E9\u05D9\u05D8\u05EA \u05D7\u05D9\u05E9\u05D5\u05D1 \u05D4\u05E4\u05D9\u05E0\u05D5\u05EA \u05D4\u05DE\u05E2\u05D5\u05D2\u05DC\u05D5\u05EA \u05D1\u05DB\u05DC \u05D4\u05EA\u05D5\u05DB\u05E0\u05D4: superellipse (\u05D1\u05E8\u05D9\u05E8\u05EA \u05D4\u05DE\u05D7\u05D3\u05DC), \u05E2\u05E7\u05D5\u05DE\u05EA \u05D1\u05D6\u05D9\u05D9\u05D4 \u05E9\u05DC Apple, \u05D0\u05D5 \u05D4\u05D4\u05D7\u05DC\u05E7\u05D4 \u05E9\u05DC Figma.",
++			L"How all rounded corners are calculated: superellipse (default), Apple continuous Bezier, or Figma corner smoothing." },
++		{ _T("FigmaSmoothing"), _T("Figma smoothing % (Figma algorithm only) *"), RTL_NUMBER, RtlDefaults::FigmaSmoothing, 0, 100,
++			{  }, {  },
++			L"\u05DB\u05DE\u05D4 \"\u05E8\u05DA\" \u05D4\u05DE\u05E2\u05D1\u05E8 \u05DE\u05D4\u05E6\u05DC\u05E2 \u05D0\u05DC \u05D4\u05E4\u05D9\u05E0\u05D4 \u05D1\u05E9\u05D9\u05D8\u05EA Figma: 0 = \u05E8\u05D1\u05E2 \u05E2\u05D9\u05D2\u05D5\u05DC \u05E8\u05D2\u05D9\u05DC, 100 = \u05D4\u05E8\u05DA \u05D1\u05D9\u05D5\u05EA\u05E8. 60 = \u05DB\u05DE\u05D5 \u05D1-iOS.",
++			L"Figma algorithm: 0 = plain circle, 100 = smoothest. 60 = like iOS." },
++		{ _T("CornerRadius"), _T("Window corner size (0 = square) *"), RTL_NUMBER, RtlDefaults::CornerRadius, 0, 200,
++			{  }, {  },
++			L"\u05D2\u05D5\u05D3\u05DC \u05D4\u05E4\u05D9\u05E0\u05D5\u05EA \u05D4\u05DE\u05E2\u05D5\u05D2\u05DC\u05D5\u05EA \u05E9\u05DC \u05D4\u05D7\u05DC\u05D5\u05DF, \u05D1\u05E4\u05D9\u05E7\u05E1\u05DC\u05D9\u05DD \u05DC\u05D5\u05D2\u05D9\u05D9\u05DD (\u05DE\u05EA\u05D0\u05D9\u05DD \u05D0\u05EA \u05E2\u05E6\u05DE\u05D5 \u05DC-DPI). 0 = \u05E4\u05D9\u05E0\u05D5\u05EA \u05D9\u05E9\u05E8\u05D5\u05EA.",
++			L"Size of the window corners in logical pixels (scaled with DPI). 0 = square." },
++		{ _T("CornerExponent"), _T("Superellipse exponent x10 (34 = 3.4) *"), RTL_NUMBER, RtlDefaults::CornerExponent, 20, 100,
++			{  }, {  },
++			L"\u05E6\u05D5\u05E8\u05EA \u05D4\u05E4\u05D9\u05E0\u05D4 \u05D1\u05E9\u05D9\u05D8\u05EA superellipse: 20 = \u05E2\u05D9\u05D2\u05D5\u05DC \u05E8\u05D2\u05D9\u05DC, \u05E2\u05E8\u05DA \u05D2\u05D1\u05D5\u05D4 = \u05E4\u05D9\u05E0\u05D4 \"\u05E8\u05D9\u05D1\u05D5\u05E2\u05D9\u05EA\" \u05D9\u05D5\u05EA\u05E8. \u05D4\u05D8\u05D5\u05D5\u05D7 20-100.",
++			L"Shape of superellipse corners: 20 = circle, higher = squarer. 20-100." },
++		{ _T("ShadowStrength"), _T("Window shadow strength % (0 = none) *"), RTL_NUMBER, RtlDefaults::ShadowStrength, 0, 250,
++			{  }, {  },
++			L"\u05E2\u05D5\u05E6\u05DE\u05EA \u05D4\u05E6\u05DC \u05E9\u05E1\u05D1\u05D9\u05D1 \u05D4\u05D7\u05DC\u05D5\u05DF. 0 = \u05DC\u05DC\u05D0 \u05E6\u05DC, 100 = \u05E8\u05D2\u05D9\u05DC, \u05E2\u05D3 250.",
++			L"Strength of the shadow around the window: 0 = none, 100 = normal, up to 250." },
++		{ _T("OpenAnimationMs"), _T("Open animation time, ms (0 = off) *"), RTL_NUMBER, RtlDefaults::OpenAnimationMs, 0, 2000,
++			{  }, {  },
++			L"\u05DE\u05E9\u05DA \u05D0\u05E0\u05D9\u05DE\u05E6\u05D9\u05D9\u05EA \u05D4\u05E4\u05EA\u05D9\u05D7\u05D4 \u05E9\u05DC \u05D4\u05D7\u05DC\u05D5\u05DF \u05D1\u05DE\u05D9\u05DC\u05D9\u05E9\u05E0\u05D9\u05D5\u05EA. 0 = \u05DC\u05DC\u05D0 \u05D0\u05E0\u05D9\u05DE\u05E6\u05D9\u05D4.",
++			L"Duration of the opening animation in milliseconds. 0 = off." },
++		{ _T("CloseAnimationMs"), _T("Close animation time, ms (0 = off) *"), RTL_NUMBER, RtlDefaults::CloseAnimationMs, 0, 2000,
++			{  }, {  },
++			L"\u05DE\u05E9\u05DA \u05D0\u05E0\u05D9\u05DE\u05E6\u05D9\u05D9\u05EA \u05D4\u05E1\u05D2\u05D9\u05E8\u05D4 \u05E9\u05DC \u05D4\u05D7\u05DC\u05D5\u05DF \u05D1\u05DE\u05D9\u05DC\u05D9\u05E9\u05E0\u05D9\u05D5\u05EA. 0 = \u05DC\u05DC\u05D0 \u05D0\u05E0\u05D9\u05DE\u05E6\u05D9\u05D4.",
++			L"Duration of the closing animation in milliseconds. 0 = off." },
++		{ _T("AnimationSlide"), _T("Open animation slide distance *"), RTL_NUMBER, RtlDefaults::AnimationSlide, 0, 100,
++			{  }, {  },
++			L"\u05DB\u05DE\u05D4 \u05E4\u05D9\u05E7\u05E1\u05DC\u05D9\u05DD \u05D4\u05D7\u05DC\u05D5\u05DF \"\u05E2\u05D5\u05DC\u05D4\" \u05DC\u05DE\u05E7\u05D5\u05DE\u05D5 \u05D1\u05D6\u05DE\u05DF \u05D4\u05E4\u05EA\u05D9\u05D7\u05D4. 0 = \u05D4\u05D5\u05E4\u05E2\u05D4 \u05D4\u05D3\u05E8\u05D2\u05EA\u05D9\u05EA \u05D1\u05DC\u05D9 \u05EA\u05D6\u05D5\u05D6\u05D4.",
++			L"How far the window slides up while opening. 0 = fade only." },
++		{ _T("MacStyle"), _T("macOS style title bar *"), RTL_BOOL, RtlDefaults::MacStyle, 0, 1,
++			{  }, {  },
++			L"\u05DB\u05E4\u05EA\u05D5\u05E8\u05D9\u05DD \u05E2\u05D2\u05D5\u05DC\u05D9\u05DD \u05D1\u05E1\u05D2\u05E0\u05D5\u05DF macOS \u05D1\u05E6\u05D3 \u05E9\u05DE\u05D0\u05DC, \u05D5\u05DB\u05D5\u05EA\u05E8\u05EA \u05D1\u05DE\u05E8\u05DB\u05D6 \u05D4\u05D7\u05DC\u05D5\u05DF.",
++			L"Round macOS-style buttons on the left and a centred title." },
++		{ _T("UseGpuList"), _T("Draw the clip list with the GPU *"), RTL_BOOL, RtlDefaults::UseGpuList, 0, 1,
++			{  }, {  },
++			L"\u05E6\u05D9\u05D5\u05E8 \u05E8\u05E9\u05D9\u05DE\u05EA \u05D4\u05D4\u05E2\u05EA\u05E7\u05D5\u05EA \u05D1\u05E2\u05D6\u05E8\u05EA \u05DB\u05E8\u05D8\u05D9\u05E1 \u05D4\u05DE\u05E1\u05DA (Direct2D). False = \u05D4\u05E6\u05D9\u05D5\u05E8 \u05D4\u05E8\u05D2\u05D9\u05DC \u05E9\u05DC Windows (GDI).",
++			L"Draw the list with Direct2D. False = classic GDI drawing." },
++		{ _T("GpuGrayscaleText"), _T("Text smoothing (GPU) *"), RTL_CHOICE, RtlDefaults::GpuGrayscaleText, 0, 0,
++			{ _T("ClearType"), _T("Grayscale") }, { 0, 1 },
++			L"\u05D4\u05D7\u05DC\u05E7\u05EA \u05D4\u05D2\u05D5\u05E4\u05E0\u05D9\u05DD \u05D1\u05DE\u05E6\u05D1 GPU. \u05DB\u05E9\u05D4\u05D7\u05DC\u05D5\u05DF \u05E9\u05E7\u05D5\u05E3 \u05D4\u05EA\u05D5\u05DB\u05E0\u05D4 \u05E2\u05D5\u05D1\u05E8\u05EA \u05D0\u05D5\u05D8\u05D5\u05DE\u05D8\u05D9\u05EA \u05DC-Grayscale, \u05DB\u05D9 ClearType \u05D0\u05D9\u05E0\u05D5 \u05DE\u05EA\u05D0\u05D9\u05DD \u05DC\u05E9\u05E7\u05D9\u05E4\u05D5\u05EA.",
++			L"Font smoothing in GPU mode. A transparent window always uses grayscale, as ClearType does not suit it." },
++		{ _T("GpuDWriteMetrics"), _T("DirectWrite font metrics (GPU) *"), RTL_BOOL, RtlDefaults::GpuDWriteMetrics, 0, 1,
++			{  }, {  },
++			L"\u05DE\u05D9\u05E7\u05D5\u05DD \u05D4\u05D0\u05D5\u05EA\u05D9\u05D5\u05EA \u05D1\u05D2\u05D5\u05D1\u05D4 \u05D4\u05E9\u05D5\u05E8\u05D4 \u05DC\u05E4\u05D9 \u05E0\u05EA\u05D5\u05E0\u05D9 \u05D4\u05D2\u05D5\u05E4\u05DF \u05E9\u05DC DirectWrite. \u05D0\u05DD \u05DE\u05E9\u05D4\u05D5 \u05E0\u05E8\u05D0\u05D4 \u05D7\u05EA\u05D5\u05DA, \u05D1\u05D7\u05E8 False.",
++			L"Place text by DirectWrite font metrics. Choose False if letters look clipped." },
++		{ _T("GpuFallbackWarning"), _T("Warn when GPU drawing falls back to GDI *"), RTL_BOOL, RtlDefaults::GpuFallbackWarning, 0, 1,
++			{  }, {  },
++			L"\u05D4\u05E6\u05D2\u05EA \u05D4\u05D5\u05D3\u05E2\u05D4 \u05E2\u05DD \u05D4\u05E1\u05D9\u05D1\u05D4 \u05D0\u05DD \u05D4\u05E6\u05D9\u05D5\u05E8 \u05D1\u05E2\u05D6\u05E8\u05EA \u05DB\u05E8\u05D8\u05D9\u05E1 \u05D4\u05DE\u05E1\u05DA \u05E0\u05DB\u05E9\u05DC.",
++			L"Show a message with the reason if GPU drawing fails." },
++		{ _T("TransparencyKeepText"), _T("Keep list text solid when transparent (GPU)"), RTL_BOOL, RtlDefaults::TransparencyKeepText, 0, 1,
++			{  }, {  },
++			L"\u05D1\u05D7\u05DC\u05D5\u05DF \u05E9\u05E7\u05D5\u05E3: \u05E8\u05E7 \u05D4\u05E8\u05E7\u05E2 \u05E9\u05E7\u05D5\u05E3, \u05D5\u05D4\u05DB\u05D9\u05EA\u05D5\u05D1\u05D9\u05DD \u05D1\u05E8\u05E9\u05D9\u05DE\u05D4 \u05E0\u05E9\u05D0\u05E8\u05D9\u05DD \u05D0\u05D8\u05D5\u05DE\u05D9\u05DD \u05D5\u05D1\u05E8\u05D5\u05E8\u05D9\u05DD.",
++			L"In a transparent window only the background is see-through; the list text stays solid." },
++		{ _T("AlwaysOnTopTransparencyPercent"), _T("Always-on-top transparency % (-1 = as usual)"), RTL_NUMBER, RtlDefaults::OnTopTransparency, -1, 90,
++			{  }, {  },
++			L"\u05E9\u05E7\u05D9\u05E4\u05D5\u05EA \u05E0\u05E4\u05E8\u05D3\u05EA \u05DC\u05DE\u05E6\u05D1 \"\u05EA\u05DE\u05D9\u05D3 \u05DE\u05E2\u05DC \u05D7\u05DC\u05D5\u05E0\u05D5\u05EA \u05D0\u05D7\u05E8\u05D9\u05DD\". -1 = \u05DB\u05DE\u05D5 \u05D1\u05DE\u05E6\u05D1 \u05E8\u05D2\u05D9\u05DC, 0 = \u05DC\u05DC\u05D0 \u05E9\u05E7\u05D9\u05E4\u05D5\u05EA.",
++			L"Separate transparency for \"always on top\". -1 = same as normal, 0 = none." },
++		{ _T("TrimCopiedText"), _T("Trim spaces from copied text"), RTL_BOOL, RtlDefaults::TrimCopiedText, 0, 1,
++			{  }, {  },
++			L"\u05E7\u05D9\u05E6\u05D5\u05E5 \u05E8\u05D5\u05D5\u05D7\u05D9\u05DD \u05DE\u05D9\u05D5\u05EA\u05E8\u05D9\u05DD \u05DE\u05EA\u05D7\u05D9\u05DC\u05EA \u05D5\u05DE\u05E1\u05D5\u05E3 \u05D4\u05D8\u05E7\u05E1\u05D8 \u05D1\u05D6\u05DE\u05DF \u05D4\u05D4\u05E2\u05EA\u05E7\u05D4.",
++			L"Remove extra spaces at the start and end of copied text." },
++		{ _T("TrimExcludeApps"), _T("Apps excluded from trimming (separate by ;)"), RTL_TEXT, 0, 0, 0,
++			{  }, {  },
++			L"\u05EA\u05D5\u05DB\u05E0\u05D5\u05EA \u05E9\u05D4\u05D8\u05E7\u05E1\u05D8 \u05D4\u05DE\u05D5\u05E2\u05EA\u05E7 \u05DE\u05D4\u05DF \u05E0\u05E9\u05D0\u05E8 \u05D1\u05D3\u05D9\u05D5\u05E7 \u05DB\u05E4\u05D9 \u05E9\u05D4\u05D5\u05D0. \u05DC\u05D3\u05D5\u05D2\u05DE\u05D4: winword.exe;code.exe",
++			L"Text copied from these programs is left as it is. Example: winword.exe;code.exe" },
++		{ _T("ToolTipDelay"), _T("Delay before the clip tooltip, ms *"), RTL_NUMBER, RtlDefaults::ToolTipDelay, 0, 32000,
++			{  }, {  },
++			L"\u05DB\u05DE\u05D4 \u05D6\u05DE\u05DF \u05DC\u05D4\u05E9\u05D4\u05D5\u05EA \u05D0\u05EA \u05D4\u05E2\u05DB\u05D1\u05E8 \u05E2\u05DC \u05E4\u05E8\u05D9\u05D8 \u05DC\u05E4\u05E0\u05D9 \u05E9\u05DE\u05D5\u05E4\u05D9\u05E2\u05D4 \u05EA\u05E6\u05D5\u05D2\u05EA \u05D4\u05EA\u05D5\u05DB\u05DF \u05E9\u05DC\u05D5. 0 = \u05D1\u05E8\u05D9\u05E8\u05EA \u05D4\u05DE\u05D7\u05D3\u05DC \u05E9\u05DC Windows.",
++			L"How long to rest the mouse on a clip before its preview appears. 0 = Windows default." },
++	};
++	const int RTL_COUNT = sizeof(RTL_SETTINGS) / sizeof(RTL_SETTINGS[0]);
++	const int SETTING_RTL_FIRST = 1000;	// ids of these rows in the grid
++}
++
++void CRtlDescriptionGrid::OnDrawDescription(CDC* pDC, CRect rect)
++{
++	CMFCPropertyGridProperty* pProp = GetCurSel();
++	CString text;
++	if (pProp != nullptr)
++		text = pProp->GetDescription();
++
++	bool hebrew = false;
++	for (int i = 0; i < text.GetLength() && !hebrew; ++i)
++		hebrew = text[i] >= 0x0590 && text[i] <= 0x05FF;
++	if (!hebrew)
++	{
++		CMFCPropertyGridCtrl::OnDrawDescription(pDC, rect);
++		return;
++	}
++
++	pDC->FillSolidRect(rect, ::GetSysColor(COLOR_3DFACE));
++	rect.DeflateRect(6, 4);
++	pDC->SetBkMode(TRANSPARENT);
++	pDC->SetTextColor(::GetSysColor(COLOR_BTNTEXT));
++	pDC->DrawText(text, rect, DT_RIGHT | DT_RTLREADING | DT_WORDBREAK | DT_NOPREFIX);
++}
++
++void CAdvGeneral::AddRtlSettings()
++{
++	CString language = CGetSetOptions::GetLanguageFile();
++	language.MakeLower();
++	const bool hebrew = language.Find(_T("hebrew")) >= 0;
++
++	CMFCPropertyGridProperty* group = new CMFCPropertyGridProperty(
++		_T("RTL / GPU settings  (* = restart Ditto to apply)"));
++	m_propertyGrid.AddProperty(group);
++
++	for (int i = 0; i < RTL_COUNT; ++i)
++	{
++		const RtlSetting& s = RTL_SETTINGS[i];
++		const CString description = hebrew ? s.hebrew : s.english;
++		const int id = SETTING_RTL_FIRST + i;
++		CMFCPropertyGridProperty* prop = NULL;
++
++		if (s.type == RTL_TEXT)
++		{
++			prop = new CMFCPropertyGridProperty(s.name,
++				(LPCTSTR)CGetSetOptions::GetProfileString(s.key, RtlDefaults::TrimExcludeApps), description, id);
++		}
++		else
++		{
++			const long value = CGetSetOptions::GetProfileLong(s.key, s.def);
++			if (s.type == RTL_NUMBER)
++			{
++				prop = new CMFCPropertyGridProperty(s.name, (long)value, description, id);
++			}
++			else
++			{
++				CString current = s.type == RTL_BOOL ? (value ? _T("True") : _T("False")) : s.choices[0];
++				for (int c = 0; s.type == RTL_CHOICE && c < 3 && s.choices[c] != NULL; ++c)
++					if (s.values[c] == value)
++						current = s.choices[c];
++
++				prop = new CMFCPropertyGridProperty(s.name, (LPCTSTR)current, description, id);
++				if (s.type == RTL_BOOL)
++				{
++					prop->AddOption(_T("True"));
++					prop->AddOption(_T("False"));
++				}
++				for (int c = 0; s.type == RTL_CHOICE && c < 3 && s.choices[c] != NULL; ++c)
++					prop->AddOption(s.choices[c]);
++				prop->AllowEdit(FALSE);
++			}
++		}
++		group->AddSubItem(prop);
++	}
++}
++
++// Saves a row of this group if it was changed.
++void CAdvGeneral::SaveRtlSetting(int index, const VARIANT* pNewValue, const VARIANT* pOrigValue)
++{
++	const RtlSetting& s = RTL_SETTINGS[index];
++
++	if (s.type == RTL_NUMBER)
++	{
++		if (pNewValue->lVal != pOrigValue->lVal)
++		{
++			long value = pNewValue->lVal;
++			if (value < s.lowest) value = s.lowest;
++			if (value > s.highest) value = s.highest;
++			CGetSetOptions::SetProfileLong(s.key, value);
++		}
++		return;
++	}
++
++	if (wcscmp(pNewValue->bstrVal, pOrigValue->bstrVal) == 0)
++		return;
++
++	if (s.type == RTL_TEXT)
++		CGetSetOptions::SetProfileString(s.key, pNewValue->bstrVal);
++	else if (s.type == RTL_BOOL)
++		CGetSetOptions::SetProfileLong(s.key, wcscmp(pNewValue->bstrVal, L"True") == 0);
++	else
++		for (int c = 0; c < 3 && s.choices[c] != NULL; ++c)
++			if (wcscmp(pNewValue->bstrVal, s.choices[c]) == 0)
++				CGetSetOptions::SetProfileLong(s.key, s.values[c]);
++}
++
+ BOOL CAdvGeneral::OnInitDialog()
+ {
+ 	CDialogEx::OnInitDialog();
+@@ -173,6 +384,8 @@ BOOL CAdvGeneral::OnInitDialog()
+ 	HICON b = (HICON)LoadImage(AfxGetInstanceHandle(), MAKEINTRESOURCE(IDR_MAINFRAME), IMAGE_ICON, 64, 64, LR_SHARED);
+ 	SetIcon(b, TRUE);
+ 
++	AddRtlSettings();
++
+ 	CMFCPropertyGridProperty * pGroupTest = new CMFCPropertyGridProperty( _T( "Ditto" ) );
+ 	m_propertyGrid.AddProperty(pGroupTest);
+ 
+@@ -194,6 +407,10 @@ BOOL CAdvGeneral::OnInitDialog()
+ 
+ 	m_propertyGrid.SetFont(this->GetFont());	
+ 
++	// Room for the explanation of the selected setting.
++	m_propertyGrid.EnableDescriptionArea(TRUE);
++	m_propertyGrid.SetDescriptionRows(4);
++
+ 	pGroupTest->AddSubItem(new CMFCPropertyGridProperty(_T("Activate window delay (100ms default)"), (long)CGetSetOptions::SendKeysDelay(), _T(""), SETTING_ACTIVATE_WINDOW_DELAY));
+ 
+ 	AddTrueFalse(pGroupTest, _T("Add file drop when dragging clips"), CGetSetOptions::GetAddCFHDROP_OnDrag(), SETTING_ADD_CF_HDROP_ON_DRAG);
+@@ -412,6 +629,13 @@ void CAdvGeneral::OnBnClickedOk()
+ 			COleVariant iOrig = prop->GetOriginalValue();
+ 			LPVARIANT pOrigValue = (LPVARIANT)iOrig;
+ 
++			const int rtl = (int)prop->GetData() - SETTING_RTL_FIRST;
++			if (rtl >= 0 && rtl < RTL_COUNT)
++			{
++				SaveRtlSetting(rtl, pNewValue, pOrigValue);
++				continue;
++			}
++
+ 			switch ((int)prop->GetData())
+ 			{
+ 			case SETTING_DESC_SIZE:
+diff --git a/src/AdvGeneral.h b/src/AdvGeneral.h
+index 0588659..fdf37b2 100644
+--- a/src/AdvGeneral.h
++++ b/src/AdvGeneral.h
+@@ -3,6 +3,13 @@
+ #include "DialogResizer.h"
+ #include <afxcoll.h>
+ 
++// The description area under the grid, right-to-left when the text is Hebrew.
++class CRtlDescriptionGrid : public CMFCPropertyGridCtrl
++{
++protected:
++	virtual void OnDrawDescription(CDC* pDC, CRect rect);
++};
++
+ class CAdvGeneral : public CDialogEx
+ {
+ 	DECLARE_DYNAMIC(CAdvGeneral)
+@@ -22,6 +29,8 @@ protected:
+ 
+ 	void AddTrueFalse(CMFCPropertyGridProperty * pGroupTest, CString desc, BOOL value, int settingId);
+ 	void Search(bool fromSelection);
++	void AddRtlSettings();
++	void SaveRtlSetting(int index, const VARIANT* pNewValue, const VARIANT* pOrigValue);
+ 
+ 	CEdit m_editFilter;
+ 
+@@ -29,7 +38,7 @@ protected:
+ 
+ 	DECLARE_MESSAGE_MAP()
+ public:
+-	CMFCPropertyGridCtrl m_propertyGrid;
++	CRtlDescriptionGrid m_propertyGrid;
+ 	virtual BOOL OnInitDialog();
+ 	afx_msg void OnBnClickedOk();
+ 	afx_msg void OnSize(UINT nType, int cx, int cy);
 diff --git a/src/CP_Main.cpp b/src/CP_Main.cpp
 index a527f98..850843e 100644
 --- a/src/CP_Main.cpp
@@ -573,7 +865,7 @@ index 0000000..1e42d7b
 +    }
 +}
 diff --git a/src/ClipboardViewer.cpp b/src/ClipboardViewer.cpp
-index 577fbff..844022f 100644
+index 577fbff..3a82c8a 100644
 --- a/src/ClipboardViewer.cpp
 +++ b/src/ClipboardViewer.cpp
 @@ -4,6 +4,7 @@
@@ -605,21 +897,179 @@ index 577fbff..844022f 100644
 +					// notification, which the marker makes us ignore, so the clip is
 +					// saved once, here, with its real source application.
 +					// Word is excluded by default to keep its formatting intact.
-+					if (CGetSetOptions::GetProfileLong(_T("TrimCopiedText"), 1) != 0)
++					if (CGetSetOptions::GetProfileLong(_T("TrimCopiedText"), RtlDefaults::TrimCopiedText) != 0)
 +					{
-+						CString excluded = CGetSetOptions::GetProfileString(_T("TrimExcludeApps"), _T("winword.exe"));
++						CString excluded = CGetSetOptions::GetProfileString(_T("TrimExcludeApps"), RtlDefaults::TrimExcludeApps);
 +						ClipTrim::TrimClipboard(m_hWnd, ClipTrim::Marker(), m_activeWindow, excluded);
 +					}
 +
  					m_pHandler->OnClipboardChange(m_activeWindow, m_activeWindowTitle);
  
  					m_dwLastCopy = dwNow;
+diff --git a/src/CornerShape.h b/src/CornerShape.h
+new file mode 100644
+index 0000000..69c8201
+--- /dev/null
++++ b/src/CornerShape.h
+@@ -0,0 +1,152 @@
++// CornerShape.h - the two "continuous corner" curves, besides the superellipse
++// that Squircle.h draws by default. Header-only, plain math, no Windows.
++//
++// A corner is described in its own coordinates, scaled so that the curve
++// leaves each straight side exactly 1 unit away from the corner point:
++//   (0, 1)  where it leaves the vertical side
++//   (1, 0)  where it leaves the horizontal side
++// Multiply by the corner radius in pixels. All algorithms therefore use the
++// same length of each side, and switching between them keeps the size.
++#pragma once
++
++#include <math.h>
++#include <vector>
++
++namespace CornerShape
++{
++    // Values of the "CornerStyle" setting.
++    enum Style { SUPERELLIPSE = 0, APPLE = 1, FIGMA = 2 };
++
++    struct Point { double u, v; };
++
++    class Curve
++    {
++    public:
++        // From (0, 1) to (1, 0). Symmetric about the diagonal.
++        const std::vector<Point>& Points() const { return m_points; }
++
++        // Is the point (u, v >= 0) inside the rounded shape?
++        bool Inside(double u, double v) const
++        {
++            if (u >= 1 || v >= 1)
++                return true;
++            if (u < v)                      // use the flat half of the curve
++            {
++                const double t = u;
++                u = v;
++                v = t;
++            }
++            const double at = u * STEPS;
++            const int i = (int)at;
++            const double depth = m_depth[i] + (m_depth[i + 1] - m_depth[i]) * (at - i);
++            return v >= depth;
++        }
++
++        // Distance from the outline: negative inside, positive outside.
++        double Distance(double u, double v) const
++        {
++            // The straight sides continue beyond the curve.
++            double best = ToSegment(u, v, 1, 0, 1000, 0);
++            double d = ToSegment(u, v, 0, 1, 0, 1000);
++            if (d < best) best = d;
++            for (size_t i = 1; i < m_points.size(); ++i)
++            {
++                d = ToSegment(u, v, m_points[i - 1].u, m_points[i - 1].v, m_points[i].u, m_points[i].v);
++                if (d < best) best = d;
++            }
++            best = sqrt(best);
++            return (u >= 0 && v >= 0 && Inside(u, v)) ? -best : best;
++        }
++
++        // Apple's continuous corner: three cubic Beziers.
++        static Curve Apple()
++        {
++            static const double K = 1.528665;   // length of side the curve uses
++            static const double p[3][4][2] = {
++                { { 1.528665, 0 }, { 1.08849296, 0 }, { 0.86840694, 0 }, { 0.63149379, 0.07491139 } },
++                { { 0.63149379, 0.07491139 }, { 0.37282383, 0.16905956 }, { 0.16905956, 0.37282383 }, { 0.07491139, 0.63149379 } },
++                { { 0.07491139, 0.63149379 }, { 0, 0.86840694 }, { 0, 1.08849296 }, { 0, 1.528665 } } };
++            Curve c;
++            for (int s = 0; s < 3; ++s)
++                c.Bezier({ p[s][0][0] / K, p[s][0][1] / K }, { p[s][1][0] / K, p[s][1][1] / K },
++                         { p[s][2][0] / K, p[s][2][1] / K }, { p[s][3][0] / K, p[s][3][1] / K });
++            c.Finish();
++            return c;
++        }
++
++        // Figma "corner smoothing": Bezier, circular arc, Bezier.
++        // smoothing 0 = plain circle, 1 = the smoothest.
++        static Curve Figma(double smoothing)
++        {
++            const double s = smoothing < 0 ? 0 : (smoothing > 1 ? 1 : smoothing);
++            const double R = 1.0 / (1.0 + s);       // so that the curve uses 1 unit
++            const double beta = 0.7853981633974483 * s;
++            const double t = R * tan(beta / 2);
++            const double delta = 1.0 - R + t;
++            const double a = delta * 2 / 3;
++            const double sinb = sin(beta), cosb = cos(beta);
++            const double k = (4.0 / 3.0) * tan((1.5707963267948966 - 2 * beta) / 4) * R;
++
++            const Point end1 = { R - R * sinb, R - R * cosb };
++            const Point start2 = { R - R * cosb, R - R * sinb };
++            Curve c;
++            c.Bezier({ 1, 0 }, { 1 - a, 0 }, { R - t, 0 }, end1);
++            // the arc: from angle 90 - beta to beta around (R, R)
++            c.Bezier(end1, { end1.u - k * cosb, end1.v + k * sinb },
++                     { start2.u + k * sinb, start2.v - k * cosb }, start2);
++            c.Bezier(start2, { 0, R - t }, { 0, 1 - a }, { 0, 1 });
++            c.Finish();
++            return c;
++        }
++
++    private:
++        enum { STEPS = 512, PARTS = 16 };
++
++        void Bezier(Point a, Point b, Point c, Point d)
++        {
++            for (int i = 0; i <= PARTS; ++i)
++            {
++                const double t = (double)i / PARTS, m = 1 - t;
++                const Point p = {
++                    m * m * m * a.u + 3 * m * m * t * b.u + 3 * m * t * t * c.u + t * t * t * d.u,
++                    m * m * m * a.v + 3 * m * m * t * b.v + 3 * m * t * t * c.v + t * t * t * d.v };
++                if (m_points.empty() || fabs(p.u - m_points.back().u) > 1e-7 || fabs(p.v - m_points.back().v) > 1e-7)
++                    m_points.push_back(p);
++            }
++        }
++
++        void Finish()
++        {
++            // The curves were built from (1, 0) to (0, 1); store them reversed.
++            std::vector<Point> reversed(m_points.rbegin(), m_points.rend());
++            m_points.swap(reversed);
++            // v for equal steps of u.
++            m_depth.resize(STEPS + 2);
++            size_t n = 1;
++            for (int i = 0; i <= STEPS; ++i)
++            {
++                const double u = (double)i / STEPS;
++                while (n + 1 < m_points.size() && m_points[n].u < u)
++                    ++n;
++                const Point& a = m_points[n - 1];
++                const Point& b = m_points[n];
++                double f = b.u > a.u ? (u - a.u) / (b.u - a.u) : 1.0;
++                f = f < 0 ? 0 : (f > 1 ? 1 : f);
++                m_depth[i] = a.v + (b.v - a.v) * f;
++            }
++            m_depth[STEPS + 1] = m_depth[STEPS];
++        }
++
++        static double ToSegment(double x, double y, double ax, double ay, double bx, double by)
++        {
++            const double dx = bx - ax, dy = by - ay, length = dx * dx + dy * dy;
++            double t = length > 0 ? ((x - ax) * dx + (y - ay) * dy) / length : 0;
++            t = t < 0 ? 0 : (t > 1 ? 1 : t);
++            const double ex = x - ax - t * dx, ey = y - ay - t * dy;
++            return ex * ex + ey * ey;           // squared
++        }
++
++        std::vector<Point> m_points;
++        std::vector<double> m_depth;
++    };
++}
 diff --git a/src/D2DList.h b/src/D2DList.h
 new file mode 100644
-index 0000000..f21c600
+index 0000000..cf865a5
 --- /dev/null
 +++ b/src/D2DList.h
-@@ -0,0 +1,538 @@
+@@ -0,0 +1,661 @@
 +// D2DList.h - draws the rows of the clip list with Direct2D / DirectWrite
 +// (GPU) instead of GDI. Header-only; no MFC.
 +//
@@ -634,6 +1084,7 @@ index 0000000..f21c600
 +#include <vector>
 +#include "RtlText.h"
 +#include "DWriteFont.h"	// GDI font names -> DirectWrite family + weight
++#include "CornerShape.h"
 +
 +#ifdef _MSC_VER
 +#pragma comment(lib, "d2d1.lib")
@@ -653,6 +1104,10 @@ index 0000000..f21c600
 +    {
 +        RECT rect = {};                 // whole row
 +        COLORREF back = 0, textColor = 0;
++        bool rounded = false;           // selected row with rounded corners:
++        bool roundTop = true, roundBottom = true;
++        RECT roundRect = {};            // its visible part
++        COLORREF under = 0;             // what shows outside the corners
 +        bool pasted = false;            // marker bar at the left edge
 +        RECT pastedRect = {};
 +        COLORREF pastedColor = 0;
@@ -854,11 +1309,20 @@ index 0000000..f21c600
 +            Release(m_format);
 +            Release(m_smallFormat);
 +            Release(m_write);
++            for (Shape& shape : m_shapes)
++                Release(shape.path);
 +            Release(m_factory);
 +        }
 +
 +        void SetGrayscale(bool on) { m_grayscale = on; }
 +        void SetDWriteBaseline(bool on) { m_dwriteBaseline = on; }
++        // Corners of rows marked "rounded"; radius is in pixels. apple: that
++        // curve, or NULL for the smoothest squircle that fits in the row.
++        void SetSelectionShape(const CornerShape::Curve* apple, float radius)
++        {
++            m_apple = apple;
++            m_radius = radius;
++        }
 +        const std::wstring& Error() const { return m_error; }   // why Paint() failed
 +        const std::wstring& Note() const { return m_note; }     // partial fallback
 +
@@ -1032,12 +1496,110 @@ index 0000000..f21c600
 +            rt->FillRectangle(RectF(r), brush);
 +        }
 +
++        // The selected row as a smooth, anti-aliased shape. All selected rows
++        // have the same size, so the outline is built once (at 0,0) and moved.
++        void FillRounded(ID2D1RenderTarget* rt, const Row& row, ID2D1SolidColorBrush* brush)
++        {
++            const float w = (float)(row.roundRect.right - row.roundRect.left);
++            const float h = (float)(row.roundRect.bottom - row.roundRect.top);
++            ID2D1PathGeometry* path = w > 0 && h > 0 ? Outline(w, h, row.roundTop, row.roundBottom) : NULL;
++            brush->SetColor(Color(row.back));
++            if (!path)
++            {
++                rt->FillRectangle(RectF(row.rect), brush);
++                return;
++            }
++            rt->SetTransform(D2D1::Matrix3x2F::Translation((float)row.roundRect.left, (float)row.roundRect.top));
++            rt->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
++            rt->FillGeometry(path, brush);
++            rt->SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
++            rt->SetTransform(D2D1::Matrix3x2F::Identity());
++        }
++
++        // One outline for each combination of rounded top and bottom.
++        ID2D1PathGeometry* Outline(float w, float h, bool top, bool bottom)
++        {
++            Shape& shape = m_shapes[(top ? 1 : 0) | (bottom ? 2 : 0)];
++            if (shape.path && shape.w == w && shape.h == h && shape.radius == m_radius && shape.apple == m_apple)
++                return shape.path;
++            Release(shape.path);
++
++            // The length of each side the corner uses ("extent"): a corner may
++            // take at most half of the row.
++            const float half = (w < h ? w : h) / 2;
++            const CornerShape::Curve* curve = m_apple;
++            float extent = m_radius * 1.528665f;
++            if (!curve)
++            {
++                // As Figma does at 100 %: smoothing is reduced only as far as
++                // needed for the radius to fit.
++                const float r = m_radius < half ? m_radius : half;
++                const float smoothing = half / r >= 2 ? 1.0f : half / r - 1;
++                if (m_fittedSmoothing != smoothing)
++                {
++                    m_fitted = CornerShape::Curve::Figma(smoothing);
++                    m_fittedSmoothing = smoothing;
++                }
++                curve = &m_fitted;
++                extent = r * (1 + smoothing);
++            }
++            if (extent > half)
++                extent = half;
++
++            // One corner, scaled; the other three are its mirror images.
++            std::vector<D2D1_POINT_2F> quarter;
++            quarter.reserve(curve->Points().size());
++            for (const CornerShape::Point& c : curve->Points())
++                quarter.push_back(D2D1::Point2F(extent * (float)c.u, extent * (float)c.v));
++            const size_t n = quarter.size();
++
++            ID2D1PathGeometry* path = NULL;
++            ID2D1GeometrySink* sink = NULL;
++            bool made = false;
++            if (SUCCEEDED(m_factory->CreatePathGeometry(&path)) && SUCCEEDED(path->Open(&sink)))
++            {
++                // Clockwise, starting on the left side under the top corner.
++                sink->BeginFigure(D2D1::Point2F(0, top ? extent : 0), D2D1_FIGURE_BEGIN_FILLED);
++                for (int q = 0; q < 4; ++q)
++                {
++                    const bool right = q == 1 || q == 2, low = q >= 2;
++                    const float x = right ? w : 0, y = low ? h : 0;
++                    if (!(low ? bottom : top))
++                    {
++                        sink->AddLine(D2D1::Point2F(x, y));
++                        continue;
++                    }
++                    for (size_t i = 0; i < n; ++i)
++                    {
++                        const D2D1_POINT_2F& c = quarter[q % 2 == 0 ? i : n - 1 - i];
++                        sink->AddLine(D2D1::Point2F(right ? x - c.x : x + c.x, low ? y - c.y : y + c.y));
++                    }
++                }
++                sink->EndFigure(D2D1_FIGURE_END_CLOSED);
++                made = SUCCEEDED(sink->Close());
++            }
++            Release(sink);
++            if (!made)
++                Release(path);
++            shape.path = path;
++            shape.w = w; shape.h = h; shape.radius = m_radius; shape.apple = m_apple;
++            return path;
++        }
++
 +        void DrawRow(ID2D1RenderTarget* rt, const Row& row, ID2D1SolidColorBrush* brush, ID2D1SolidColorBrush* hit,
 +                     int parts)
 +        {
 +            rt->PushAxisAlignedClip(RectF(row.rect), D2D1_ANTIALIAS_MODE_ALIASED);
 +            if (parts & PART_BACKGROUND)
-+                Fill(rt, row.rect, brush, row.back);
++            {
++                if (row.rounded && m_radius > 0 && (row.roundTop || row.roundBottom))
++                {
++                    Fill(rt, row.rect, brush, row.under);
++                    FillRounded(rt, row, brush);
++                }
++                else
++                    Fill(rt, row.rect, brush, row.back);
++            }
 +            if (!(parts & PART_FOREGROUND))
 +            {
 +                rt->PopAxisAlignedClip();
@@ -1154,6 +1716,17 @@ index 0000000..f21c600
 +        IDWriteTextFormat* m_smallFormat = NULL;
 +        Font m_font, m_smallFont;
 +        bool m_grayscale = false, m_dwriteBaseline = false;
++        const CornerShape::Curve* m_apple = NULL;
++        CornerShape::Curve m_fitted;            // Figma curve for this row height
++        float m_fittedSmoothing = -1;
++        float m_radius = 0;
++        struct Shape
++        {
++            ID2D1PathGeometry* path = NULL;
++            float w = 0, h = 0, radius = 0;
++            const CornerShape::Curve* apple = NULL;
++        };
++        Shape m_shapes[4];
 +        std::wstring m_error, m_note;
 +        HWND m_window = NULL;
 +    };
@@ -1829,18 +2402,81 @@ index 0000000..4bba0f5
 +        End();
 +    }
 +}
+diff --git a/src/ModernScrollBar.cpp b/src/ModernScrollBar.cpp
+index d2ea6a0..1fb7c62 100644
+--- a/src/ModernScrollBar.cpp
++++ b/src/ModernScrollBar.cpp
+@@ -3,6 +3,7 @@
+ #include "CP_Main.h"
+ #include "QListCtrl.h"
+ #include <gdiplus.h>
++#include <vector>
+ 
+ #pragma comment(lib, "gdiplus.lib")
+ 
+@@ -254,6 +255,35 @@ void CModernScrollBar::DrawRoundedRect(CDC* pDC, CRect rect, int radius, COLORRE
+ 	
+ 	// Draw rounded rectangle path
+ 	GraphicsPath path;
++
++	// "CornerStyle": Apple / Figma corners use more of each side than an arc.
++	const CornerShape::Curve* curve = CGetSetOptions::CornerCurve(false);
++	if (curve && rect.Width() > 0 && rect.Height() > 0)
++	{
++		float extent = radius * 1.528665f;
++		if (extent > rect.Width() / 2.0f) extent = rect.Width() / 2.0f;
++		if (extent > rect.Height() / 2.0f) extent = rect.Height() / 2.0f;
++
++		// One corner; the other three are its mirror images.
++		const std::vector<CornerShape::Point>& corner = curve->Points();
++		const size_t n = corner.size();
++		std::vector<PointF> outline;
++		outline.reserve(4 * n);
++		for (int q = 0; q < 4; ++q)
++		{
++			const bool right = q == 1 || q == 2, low = q >= 2;
++			for (size_t i = 0; i < n; ++i)
++			{
++				const CornerShape::Point& c = corner[q % 2 == 0 ? i : n - 1 - i];
++				const float dx = extent * (float)c.u, dy = extent * (float)c.v;
++				outline.push_back(PointF(right ? rect.right - dx : rect.left + dx,
++					low ? rect.bottom - dy : rect.top + dy));
++			}
++		}
++		path.AddPolygon(outline.data(), (INT)outline.size());
++		graphics.FillPath(&brush, &path);
++		return;
++	}
+ 	
+ 	int diameter = radius * 2;
+ 	
 diff --git a/src/Options.cpp b/src/Options.cpp
-index 3bb1a93..21ae6ea 100644
+index 3bb1a93..fdaba2d 100644
 --- a/src/Options.cpp
 +++ b/src/Options.cpp
-@@ -874,6 +874,17 @@ BOOL CGetSetOptions::SetTransparencyPercent(long lPercent)
+@@ -874,6 +874,32 @@ BOOL CGetSetOptions::SetTransparencyPercent(long lPercent)
  	return SetProfileLong("TransparencyPercent", lPercent);
  }
  
 +long CGetSetOptions::GetAlwaysOnTopTransparency()
 +{
-+	const long percent = GetProfileLong("AlwaysOnTopTransparencyPercent", -1);
++	const long percent = GetProfileLong("AlwaysOnTopTransparencyPercent", RtlDefaults::OnTopTransparency);
 +	return (percent >= 0 && percent <= 90) ? percent : -1;
++}
++
++const CornerShape::Curve* CGetSetOptions::CornerCurve(bool selection)
++{
++	// Read once: changing these settings needs a restart.
++	static const long style = GetProfileLong("CornerStyle", RtlDefaults::CornerStyle);
++	static const CornerShape::Curve apple = CornerShape::Curve::Apple();
++	static const CornerShape::Curve figma = CornerShape::Curve::Figma(
++		GetProfileLong("FigmaSmoothing", RtlDefaults::FigmaSmoothing) / 100.0);
++
++	if (style == CornerShape::APPLE)
++		return &apple;
++	if (selection)
++		return nullptr;
++	return style == CornerShape::FIGMA ? &figma : nullptr;
 +}
 +
 +void CGetSetOptions::SetAlwaysOnTopTransparency(long percent)
@@ -1851,22 +2487,69 @@ index 3bb1a93..21ae6ea 100644
  long CGetSetOptions::GetTransparencyPercent()
  {
  	long lValue = GetProfileLong("TransparencyPercent", 14);
+@@ -955,7 +981,7 @@ BOOL CGetSetOptions::SetQuickPastePosition(long lPosition)
+ 
+ long CGetSetOptions::GetQuickPastePosition()
+ {
+-	return GetProfileLong("ShowQuickPastePosition", POS_AT_CARET);
++	return GetProfileLong("ShowQuickPastePosition", POS_AT_CURSOR);
+ }
+ 
+ BOOL CGetSetOptions::SetQuickPasteSize(CSize size)
 diff --git a/src/Options.h b/src/Options.h
-index 9f1196f..f6334a3 100644
+index 9f1196f..80ec10d 100644
 --- a/src/Options.h
 +++ b/src/Options.h
-@@ -119,6 +119,9 @@ public:
+@@ -4,6 +4,33 @@
+ #include "RegExFilterHelper.h"
+ #include "ChaiScriptXml.h"
+ #include <set>
++#include "CornerShape.h"
++
++// Default values of the settings added by the RTL / GPU patch, in one place:
++// used where a setting is read and by the advanced options window.
++namespace RtlDefaults
++{
++	const long UseGpuList = 1;
++	const long GpuGrayscaleText = 0;			// 0 = ClearType
++	const long GpuDWriteMetrics = 1;
++	const long GpuFallbackWarning = 1;
++	const long MacStyle = 1;
++	const long CornerRadius = 22;
++	const long CornerExponent = 34;				// x10
++	const long CornerStyle = CornerShape::SUPERELLIPSE;
++	const long FigmaSmoothing = 60;				// percent
++	const long SelectionCornerRadius = 8;		// 0 = square, as before
++	const long SelectTopOnShow = 1;
++	const long ShadowStrength = 200;
++	const long OpenAnimationMs = 120;
++	const long CloseAnimationMs = 167;
++	const long AnimationSlide = 15;
++	const long ToolTipDelay = 1000;
++	const long TransparencyKeepText = 1;
++	const long OnTopTransparency = 15;			// -1 = same as normal
++	const long TrimCopiedText = 1;
++	const wchar_t* const TrimExcludeApps = L"winword.exe;code.exe";
++}
+ 
+ #define MAX_SEND_CLIENTS	15
+ class CSendClients
+@@ -119,6 +146,13 @@ public:
  
  	static BOOL SetTransparencyPercent(long lPercent);
  	static long GetTransparencyPercent();
 +	// Separate value while "always on top"; -1 = the same as normal.
 +	static long		GetAlwaysOnTopTransparency();
 +	static void		SetAlwaysOnTopTransparency(long percent);
++	// The corner algorithm ("CornerStyle"); NULL = the superellipse.
++	// selection: for the selected row, only Apple's curve; NULL = the
++	// smoothest squircle that fits (D2DList.h).
++	static const CornerShape::Curve* CornerCurve(bool selection);
  
  	static long m_nLinesPerRow;
  	static BOOL SetLinesPerRow(long lLines);
 diff --git a/src/QListCtrl.cpp b/src/QListCtrl.cpp
-index 3c9cf30..9b593ae 100644
+index 3c9cf30..9e62a60 100644
 --- a/src/QListCtrl.cpp
 +++ b/src/QListCtrl.cpp
 @@ -10,6 +10,10 @@
@@ -2024,27 +2707,31 @@ index 3c9cf30..9b593ae 100644
  INT_PTR CQListCtrl::OnToolHitTest(CPoint point, TOOLINFO* pTI) const
  {
  	CRect rect;
-@@ -1349,6 +1427,19 @@ int CQListCtrl::OnCreate(LPCREATESTRUCT lpCreateStruct)
+@@ -1349,6 +1427,23 @@ int CQListCtrl::OnCreate(LPCREATESTRUCT lpCreateStruct)
  	if (CListCtrl::OnCreate(lpCreateStruct) == -1)
  		return -1;
  
 +	// Milliseconds before an item's content tooltip appears (registry or
 +	// Ditto.Settings value "ToolTipDelay"; 0 = the Windows default).
-+	m_hoverDelay = CGetSetOptions::GetProfileLong(_T("ToolTipDelay"), 1000);
++	m_hoverDelay = CGetSetOptions::GetProfileLong(_T("ToolTipDelay"), RtlDefaults::ToolTipDelay);
 +
 +	// GPU painting; "UseGpuList" = 0 goes back to the original GDI painting.
-+	if (!m_gpu && CGetSetOptions::GetProfileLong(_T("UseGpuList"), 1) != 0)
++	if (!m_gpu && CGetSetOptions::GetProfileLong(_T("UseGpuList"), RtlDefaults::UseGpuList) != 0)
 +	{
 +		m_gpu.reset(new D2DList::Painter);
-+		m_gpu->SetGrayscale(CGetSetOptions::GetProfileLong(_T("GpuGrayscaleText"), 0) != 0);
-+		m_gpu->SetDWriteBaseline(CGetSetOptions::GetProfileLong(_T("GpuDWriteMetrics"), 0) != 0);
-+		m_gpuWarnings = CGetSetOptions::GetProfileLong(_T("GpuFallbackWarning"), 1) != 0;
++		m_grayscaleSetting = CGetSetOptions::GetProfileLong(_T("GpuGrayscaleText"), RtlDefaults::GpuGrayscaleText) != 0;
++		m_gpu->SetGrayscale(m_grayscaleSetting);
++		m_gpu->SetDWriteBaseline(CGetSetOptions::GetProfileLong(_T("GpuDWriteMetrics"), RtlDefaults::GpuDWriteMetrics) != 0);
++		m_gpuWarnings = CGetSetOptions::GetProfileLong(_T("GpuFallbackWarning"), RtlDefaults::GpuFallbackWarning) != 0;
++
++		// Rounded corners of the selected row (GPU painting only).
++		m_selectionRadius = CGetSetOptions::GetProfileLong(_T("SelectionCornerRadius"), RtlDefaults::SelectionCornerRadius);
 +	}
 +
  	if (CGetSetOptions::m_tooltipTimeout > 0 ||
  		CGetSetOptions::m_tooltipTimeout == -1)
  	{
-@@ -1862,6 +1953,9 @@ CClipFormatQListCtrl* CQListCtrl::GetItem_CF_RTF_ClipFormat(int nItem)
+@@ -1862,6 +1957,9 @@ CClipFormatQListCtrl* CQListCtrl::GetItem_CF_RTF_ClipFormat(int nItem)
  void CQListCtrl::OnHScroll(UINT nSBCode, UINT nPos, CScrollBar* pScrollBar)
  {
  	CListCtrl::OnHScroll(nSBCode, nPos, pScrollBar);
@@ -2054,7 +2741,7 @@ index 3c9cf30..9b593ae 100644
  }
  
  void CQListCtrl::DestroyAndCreateAccelerator(BOOL bCreate, CppSQLite3DB& db)
-@@ -1949,7 +2043,8 @@ void CQListCtrl::OnSelectionChange(NMHDR* pNMHDR, LRESULT* pResult)
+@@ -1949,7 +2047,8 @@ void CQListCtrl::OnSelectionChange(NMHDR* pNMHDR, LRESULT* pResult)
  		if (CGetSetOptions::m_bAllwaysShowDescription)
  		{
  			KillTimer(TIMER_SHOW_PROPERTIES);
@@ -2064,7 +2751,7 @@ index 3c9cf30..9b593ae 100644
  		}
  		if (GetSelectedCount() > 0)
  			theApp.SetStatus(NULL, FALSE);
-@@ -2141,6 +2236,9 @@ void CQListCtrl::OnMouseMove(UINT nFlags, CPoint point)
+@@ -2141,6 +2240,9 @@ void CQListCtrl::OnMouseMove(UINT nFlags, CPoint point)
  		}
  	}
  
@@ -2074,7 +2761,7 @@ index 3c9cf30..9b593ae 100644
  	CListCtrl::OnMouseMove(nFlags, point);
  }
  
-@@ -2331,4 +2429,279 @@ void CQListCtrl::OnMouseHWheel(UINT nFlags, short zDelta, CPoint pt)
+@@ -2331,4 +2433,296 @@ void CQListCtrl::OnMouseHWheel(UINT nFlags, short zDelta, CPoint pt)
  	}
  
  	//CListCtrl::OnMouseHWheel(nFlags, zDelta, pt);
@@ -2134,6 +2821,7 @@ index 3c9cf30..9b593ae 100644
 +	// The list is wider than its parent (hidden scrollbar): right edge that is
 +	// really visible, for right aligned text.
 +	int visibleRight = client.right;
++	int visibleLeft = client.left;
 +	if (CWnd* pParent = GetParent())
 +	{
 +		CRect rcParent;
@@ -2141,6 +2829,8 @@ index 3c9cf30..9b593ae 100644
 +		pParent->MapWindowPoints(this, rcParent);
 +		if (rcParent.right < visibleRight)
 +			visibleRight = rcParent.right;
++		if (rcParent.left > visibleLeft)
++			visibleLeft = rcParent.left;
 +	}
 +
 +	std::vector<D2DList::Row> rows;
@@ -2152,7 +2842,7 @@ index 3c9cf30..9b593ae 100644
 +		if (rcItem.top >= client.bottom)
 +			break;
 +		rows.emplace_back();
-+		BuildRow(nItem, dc, visibleRight, rows.back());
++		BuildRow(nItem, dc, visibleLeft, visibleRight, rows.back());
 +	}
 +
 +	const HFONT listFont = (HFONT)SendMessage(WM_GETFONT);
@@ -2178,6 +2868,9 @@ index 3c9cf30..9b593ae 100644
 +			GpuWarning::Show(std::wstring(L"\u05DC\u05D0 \u05E0\u05D9\u05EA\u05DF \u05DC\u05D4\u05E9\u05D0\u05D9\u05E8 \u05D0\u05EA \u05D4\u05D8\u05E7\u05E1\u05D8 \u05D0\u05D8\u05D5\u05DD \u05D1\u05E9\u05E7\u05D9\u05E4\u05D5\u05EA, \u05D5\u05DC\u05DB\u05DF \u05D2\u05DD \u05D4\u05D5\u05D0 \u05E9\u05E7\u05D5\u05E3. \u05D4\u05E1\u05D9\u05D1\u05D4: ") + m_textLayer.Error() + L" " + m_gpu->Error());
 +	}
 +
++	m_gpu->SetSelectionShape(m_selectionRadius > 0 ? CGetSetOptions::CornerCurve(true) : nullptr,
++		(float)m_windowDpi->Scale((int)m_selectionRadius));
++
 +	const bool painted = m_gpu->Paint(m_hWnd, rows, font, smallFont,
 +		CGetSetOptions::m_Theme.MainWindowBG(), highlight, parts);
 +
@@ -2188,7 +2881,7 @@ index 3c9cf30..9b593ae 100644
 +}
 +
 +// The same row layout as OnCustomdrawList, collected as data.
-+void CQListCtrl::BuildRow(int nItem, CDC& dc, int visibleRight, D2DList::Row& row)
++void CQListCtrl::BuildRow(int nItem, CDC& dc, int visibleLeft, int visibleRight, D2DList::Row& row)
 +{
 +	CRect rcItem;
 +	GetItemRect(nItem, rcItem, LVIR_SELECTBOUNDS);
@@ -2208,21 +2901,30 @@ index 3c9cf30..9b593ae 100644
 +	}
 +
 +	// Colours by state.
++	const bool odd = (nItem % 2) == 0;
++	const COLORREF normalBack = odd ? CGetSetOptions::m_Theme.ListBoxOddRowsBG() : CGetSetOptions::m_Theme.ListBoxEvenRowsBG();
 +	if (GetItemState(nItem, LVIS_SELECTED) & LVIS_SELECTED)
 +	{
 +		const bool focus = (GetSafeHwnd() == ::GetFocus());
 +		row.back = focus ? CGetSetOptions::m_Theme.ListBoxSelectedBG() : CGetSetOptions::m_Theme.ListBoxSelectedNoFocusBG();
 +		row.textColor = focus ? CGetSetOptions::m_Theme.ListBoxSelectedText() : CGetSetOptions::m_Theme.ListBoxSelectedNoFocusText();
-+	}
-+	else if ((nItem % 2) == 0)
-+	{
-+		row.back = CGetSetOptions::m_Theme.ListBoxOddRowsBG();
-+		row.textColor = CGetSetOptions::m_Theme.ListBoxOddRowsText();
++		if (m_selectionRadius > 0)
++		{
++			row.rounded = true;
++			row.under = normalBack;
++			// Neighbouring selected rows form one block: only its ends are round.
++			row.roundTop = nItem == 0 || !(GetItemState(nItem - 1, LVIS_SELECTED) & LVIS_SELECTED);
++			row.roundBottom = nItem + 1 >= GetItemCount() || !(GetItemState(nItem + 1, LVIS_SELECTED) & LVIS_SELECTED);
++			// The list is wider than what is visible: round the visible edges.
++			row.roundRect = rcItem;
++			if (row.roundRect.left < visibleLeft) row.roundRect.left = visibleLeft;
++			if (row.roundRect.right > visibleRight) row.roundRect.right = visibleRight;
++		}
 +	}
 +	else
 +	{
-+		row.back = CGetSetOptions::m_Theme.ListBoxEvenRowsBG();
-+		row.textColor = CGetSetOptions::m_Theme.ListBoxEvenRowsText();
++		row.back = normalBack;
++		row.textColor = odd ? CGetSetOptions::m_Theme.ListBoxOddRowsText() : CGetSetOptions::m_Theme.ListBoxEvenRowsText();
 +	}
 +
 +	CRect rcText = rcItem;
@@ -2236,6 +2938,8 @@ index 3c9cf30..9b593ae 100644
 +		CRect pastedRect(rcItem);
 +		pastedRect.left++;
 +		pastedRect.right = pastedRect.left + m_windowDpi->Scale(2);
++		if (row.rounded)		// keep the bar clear of the round corners
++			pastedRect.DeflateRect(0, m_windowDpi->Scale(3));
 +		row.pastedRect = pastedRect;
 +		row.pastedColor = CGetSetOptions::m_Theme.ClipPastedColor();
 +	}
@@ -2357,7 +3061,7 @@ index 3c9cf30..9b593ae 100644
 +	}
 +}
 diff --git a/src/QListCtrl.h b/src/QListCtrl.h
-index 01ef076..e432ad1 100644
+index 01ef076..2772afc 100644
 --- a/src/QListCtrl.h
 +++ b/src/QListCtrl.h
 @@ -3,6 +3,7 @@
@@ -2387,7 +3091,7 @@ index 01ef076..e432ad1 100644
  class CQListCtrl : public CListCtrl
  {
  // Construction
-@@ -223,6 +236,17 @@ protected:
+@@ -223,6 +236,22 @@ protected:
  public:
  	afx_msg void OnKillFocus(CWnd* pNewWnd);
  	afx_msg void OnMouseHWheel(UINT nFlags, short zDelta, CPoint pt);
@@ -2397,7 +3101,12 @@ index 01ef076..e432ad1 100644
 +	bool UseGpu() const;
 +	bool m_gpuWarnings = true;	// report a fallback to GDI
 +	bool PaintWithGpu(CDC& dc);
-+	void BuildRow(int nItem, CDC& dc, int visibleRight, D2DList::Row& row);
++	void BuildRow(int nItem, CDC& dc, int visibleLeft, int visibleRight, D2DList::Row& row);
++	// A transparent window needs grayscale smoothing: ClearType is meant for
++	// opaque backgrounds.
++	void SetTransparent(bool on) { if (m_gpu) m_gpu->SetGrayscale(m_grayscaleSetting || on); }
++	bool m_grayscaleSetting = false;	// "GpuGrayscaleText"
++	long m_selectionRadius = 0;		// "SelectionCornerRadius", 0 = square
 +	afx_msg void OnPaint();
 +	int m_hoverDelay = 0;		// tooltip delay in ms, 0 = default
 +	afx_msg BOOL OnToolTipPop(UINT id, NMHDR* pNMHDR, LRESULT* pResult);	// RTL tooltip reset
@@ -2406,10 +3115,10 @@ index 01ef076..e432ad1 100644
  
  /////////////////////////////////////////////////////////////////////////////
 diff --git a/src/QPasteWnd.cpp b/src/QPasteWnd.cpp
-index 08fedfc..c14ee34 100644
+index 08fedfc..80d58bd 100644
 --- a/src/QPasteWnd.cpp
 +++ b/src/QPasteWnd.cpp
-@@ -4,6 +4,15 @@
+@@ -4,6 +4,16 @@
  #include "stdafx.h"
  #include "..\Shared\Tokenizer.h"
  #include ".\qpastewnd.h"
@@ -2418,6 +3127,7 @@ index 08fedfc..c14ee34 100644
 +
 +// Right-click menu toggle; outside all resource and dynamic command ranges.
 +#define ID_TRIM_COPIED_TEXT 0xBE00
++#define ID_SELECT_TOP_ON_SHOW 0xBE01
 +// "Always on top" transparency: one command for "as usual", then one per percent.
 +#define ID_ON_TOP_TRANSPARENCY_SAME 0xBE10
 +#define ID_ON_TOP_TRANSPARENCY_0    0xBE11
@@ -2425,48 +3135,51 @@ index 08fedfc..c14ee34 100644
  #include "ActionEnums.h"
  #include "CF_TextAggregator.h"
  #include "CF_UnicodeTextAggregator.h"
-@@ -101,6 +110,8 @@ BEGIN_MESSAGE_MAP(CQPasteWnd, CWndEx)
+@@ -101,6 +111,9 @@ BEGIN_MESSAGE_MAP(CQPasteWnd, CWndEx)
  	ON_WM_SETFOCUS()
  	ON_WM_KILLFOCUS()
  	ON_WM_ACTIVATE()
 +	ON_COMMAND(ID_TRIM_COPIED_TEXT, OnTrimCopiedText)
++	ON_COMMAND(ID_SELECT_TOP_ON_SHOW, OnSelectTopOnShowMenu)
 +	ON_COMMAND_RANGE(ID_ON_TOP_TRANSPARENCY_SAME, ID_ON_TOP_TRANSPARENCY_90, OnOnTopTransparency)
  	ON_COMMAND(ID_MENU_LINESPERROW_1, OnMenuLinesperrow1)
  	ON_COMMAND(ID_MENU_LINESPERROW_2, OnMenuLinesperrow2)
  	ON_COMMAND(ID_MENU_LINESPERROW_3, OnMenuLinesperrow3)
-@@ -406,6 +417,11 @@ int CQPasteWnd::OnCreate(LPCREATESTRUCT lpCreateStruct)
+@@ -406,6 +419,12 @@ int CQPasteWnd::OnCreate(LPCREATESTRUCT lpCreateStruct)
  		return -1;
  	}
  
 +	// macOS-style title bar ("MacStyle" = 1); set before the caption is placed.
-+	m_DittoWindow.m_macStyle = CGetSetOptions::GetProfileLong(_T("MacStyle"), 0) != 0;
-+	m_DittoWindow.m_grayscaleText = CGetSetOptions::GetProfileLong(_T("GpuGrayscaleText"), 0) != 0 &&
-+		CGetSetOptions::GetProfileLong(_T("UseGpuList"), 1) != 0;
++	m_DittoWindow.m_macStyle = CGetSetOptions::GetProfileLong(_T("MacStyle"), RtlDefaults::MacStyle) != 0;
++	m_grayscaleSetting = CGetSetOptions::GetProfileLong(_T("GpuGrayscaleText"), RtlDefaults::GpuGrayscaleText) != 0 &&
++		CGetSetOptions::GetProfileLong(_T("UseGpuList"), RtlDefaults::UseGpuList) != 0;
++	m_DittoWindow.m_grayscaleText = m_grayscaleSetting;
 +
  	HICON b = (HICON)LoadImage(AfxGetInstanceHandle(), MAKEINTRESOURCE(IDR_MAINFRAME), IMAGE_ICON, 64, 64, LR_SHARED);
  	SetIcon(b, TRUE);
  
-@@ -525,6 +541,19 @@ int CQPasteWnd::OnCreate(LPCREATESTRUCT lpCreateStruct)
+@@ -525,6 +544,20 @@ int CQPasteWnd::OnCreate(LPCREATESTRUCT lpCreateStruct)
  
  	InvalidateNc();
  
 +	// Superellipse corners, a 2px anti-aliased border and a soft shadow. The
 +	// values come from the registry (or Ditto.Settings); 0 turns a part off.
 +	Squircle::Attach(m_hWnd, &m_DittoWindow.m_border,
-+		CGetSetOptions::GetProfileLong(_T("CornerRadius"), 22),
-+		CGetSetOptions::GetProfileLong(_T("CornerExponent"), 40),
-+		CGetSetOptions::GetProfileLong(_T("ShadowStrength"), 100));
++		CGetSetOptions::GetProfileLong(_T("CornerRadius"), RtlDefaults::CornerRadius),
++		CGetSetOptions::GetProfileLong(_T("CornerExponent"), RtlDefaults::CornerExponent),
++		CGetSetOptions::GetProfileLong(_T("ShadowStrength"), RtlDefaults::ShadowStrength),
++		CGetSetOptions::CornerCurve(false));
 +
 +	// Open / close animation; durations in milliseconds, 0 = off.
 +	WindowFade::Attach(m_hWnd,
-+		CGetSetOptions::GetProfileLong(_T("OpenAnimationMs"), 150),
-+		CGetSetOptions::GetProfileLong(_T("CloseAnimationMs"), 120),
-+		m_DittoWindow.m_dpi.Scale((int)CGetSetOptions::GetProfileLong(_T("AnimationSlide"), 10)));
++		CGetSetOptions::GetProfileLong(_T("OpenAnimationMs"), RtlDefaults::OpenAnimationMs),
++		CGetSetOptions::GetProfileLong(_T("CloseAnimationMs"), RtlDefaults::CloseAnimationMs),
++		m_DittoWindow.m_dpi.Scale((int)CGetSetOptions::GetProfileLong(_T("AnimationSlide"), RtlDefaults::AnimationSlide)));
 +
  	return 0;
  }
  
-@@ -741,6 +770,8 @@ void CQPasteWnd::MoveControls()
+@@ -741,6 +774,8 @@ void CQPasteWnd::MoveControls()
  		m_noSearchResultsStatic.ShowWindow(SW_HIDE);
  
  		m_lstHeader.MoveWindow(0, topOfListBox, cx + extraSize, cy - listBoxBottomOffset - topOfListBox + extraSize + 1);
@@ -2475,12 +3188,12 @@ index 08fedfc..c14ee34 100644
  		
  		// Update modern scrollbar position and visibility (only if enabled)
  		if (CGetSetOptions::m_useModernScrollBar)
-@@ -1738,10 +1769,22 @@ void CQPasteWnd::ShowRightClickMenu()
+@@ -1738,10 +1773,22 @@ void CQPasteWnd::ShowRightClickMenu()
  			cmSubMenu->CheckMenuItem(ID_MENU_SHOWSTARREDCLIPS, MF_CHECKED);
  		}
  
 +		// "Trim spaces from copied text" (Hebrew), checked while active.
-+		const bool trim = CGetSetOptions::GetProfileLong(_T("TrimCopiedText"), 1) != 0;
++		const bool trim = CGetSetOptions::GetProfileLong(_T("TrimCopiedText"), RtlDefaults::TrimCopiedText) != 0;
 +		cmSubMenu->AppendMenu(MF_SEPARATOR);
 +		cmSubMenu->AppendMenu(MF_STRING | (trim ? MF_CHECKED : MF_UNCHECKED), ID_TRIM_COPIED_TEXT,
 +			L"\u05E7\u05D9\u05E6\u05D5\u05E5 \u05E8\u05D5\u05D5\u05D7\u05D9\u05DD \u05D1\u05D4\u05E2\u05EA\u05E7\u05D4");
@@ -2491,23 +3204,24 @@ index 08fedfc..c14ee34 100644
  
 +void CQPasteWnd::OnTrimCopiedText()
 +{
-+	const bool trim = CGetSetOptions::GetProfileLong(_T("TrimCopiedText"), 1) != 0;
++	const bool trim = CGetSetOptions::GetProfileLong(_T("TrimCopiedText"), RtlDefaults::TrimCopiedText) != 0;
 +	CGetSetOptions::SetProfileLong(_T("TrimCopiedText"), trim ? 0 : 1);
 +}
 +
  void CQPasteWnd::AddShowStarredClipsMenuItem(CMenu* pMenu)
  {
  	if (pMenu == NULL ||
-@@ -7278,6 +7321,8 @@ void CQPasteWnd::OnSystemButton()
+@@ -7278,6 +7325,9 @@ void CQPasteWnd::OnSystemButton()
  
  		SetMenuChecks(cmSubMenu);
  
 +		AddOnTopTransparencyMenu(cmSubMenu);
++		AddSelectTopMenuItem(cmSubMenu);
 +
  		cmSubMenu->TrackPopupMenu(TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RIGHTBUTTON, pp.x, pp.y, this, NULL);
  	}
  }
-@@ -7888,14 +7933,33 @@ void CQPasteWnd::OnUpdateTransparency40(CCmdUI* pCmdUI)
+@@ -7888,14 +7938,33 @@ void CQPasteWnd::OnUpdateTransparency40(CCmdUI* pCmdUI)
  
  bool CQPasteWnd::DoActionToggleTransparency()
  {
@@ -2542,7 +3256,7 @@ index 08fedfc..c14ee34 100644
  	int current = CGetSetOptions::GetTransparencyPercent();
  	current += 5;
  	current = min(current, 100);
-@@ -7906,6 +7970,9 @@ bool CQPasteWnd::DoActionIncreaseTransparency()
+@@ -7906,6 +7975,9 @@ bool CQPasteWnd::DoActionIncreaseTransparency()
  
  bool CQPasteWnd::DoActionDecreaseTransparency()
  {
@@ -2552,7 +3266,7 @@ index 08fedfc..c14ee34 100644
  	int current = CGetSetOptions::GetTransparencyPercent();
  	current -= 5;
  	current = max(current, 0);
-@@ -8323,35 +8390,102 @@ void CQPasteWnd::SetTransparency(int percent)
+@@ -8323,34 +8395,146 @@ void CQPasteWnd::SetTransparency(int percent)
  	{
  		CGetSetOptions::SetTransparencyPercent(percent);
  		CGetSetOptions::SetEnableTransparency(TRUE);
@@ -2593,11 +3307,23 @@ index 08fedfc..c14ee34 100644
 +	// GPU list only: the text stays opaque ("TransparencyKeepText" = 0 turns
 +	// this off).
 +	TextLayer::Request(m_hWnd, percent > 0 &&
-+		CGetSetOptions::GetProfileLong(_T("TransparencyKeepText"), 1) != 0);
++		CGetSetOptions::GetProfileLong(_T("TransparencyKeepText"), RtlDefaults::TransparencyKeepText) != 0);
 +
++	// ClearType does not work well on a transparent window: grayscale then.
++	m_lstHeader.SetTransparent(percent > 0);
++	const bool captionGrayscale = m_grayscaleSetting || percent > 0;
++	if (m_DittoWindow.m_grayscaleText != captionGrayscale)
+ 	{
+-		m_Alpha.SetTransparent(TRUE);
++		m_DittoWindow.m_grayscaleText = captionGrayscale;
++		InvalidateNc();
++	}
+ 
+-		float fPercent = CGetSetOptions::GetTransparencyPercent() / (float)100.0;
 +	const float fPercent = percent / (float)100.0;
 +	WindowFade::SetTarget(m_hWnd, (BYTE)(OPACITY_MAX - (int)(fPercent * OPACITY_MAX)));
-+
+ 
+-		m_Alpha.SetOpacity(OPACITY_MAX - (int)(fPercent * OPACITY_MAX));
 +	if (::IsWindow(m_lstHeader.GetSafeHwnd()))
 +		m_lstHeader.Invalidate(FALSE);
 +}
@@ -2614,8 +3340,7 @@ index 08fedfc..c14ee34 100644
 +static bool FindSubMenuOf(HMENU menu, UINT id, HMENU& parent, int& position)
 +{
 +	for (int i = 0, count = ::GetMenuItemCount(menu); i < count; ++i)
- 	{
--		m_Alpha.SetTransparent(TRUE);
++	{
 +		HMENU sub = ::GetSubMenu(menu, i);
 +		if (sub == NULL)
 +			continue;
@@ -2631,14 +3356,12 @@ index 08fedfc..c14ee34 100644
 +	}
 +	return false;
 +}
- 
--		float fPercent = CGetSetOptions::GetTransparencyPercent() / (float)100.0;
++
 +// A second transparency submenu, for "always on top", after the usual one.
 +void CQPasteWnd::AddOnTopTransparencyMenu(CMenu* pMenu)
 +{
 +	const long current = CGetSetOptions::GetAlwaysOnTopTransparency();
- 
--		m_Alpha.SetOpacity(OPACITY_MAX - (int)(fPercent * OPACITY_MAX));
++
 +	CMenu sub;
 +	if (!sub.CreatePopupMenu())
 +		return;
@@ -2662,19 +3385,52 @@ index 08fedfc..c14ee34 100644
 +	int position = 0;
 +	if (FindSubMenuOf(pMenu->GetSafeHmenu(), ID_MENU_TRANSPARENCY_NONE, parent, position))
 +		::InsertMenuW(parent, position + 1, MF_BYPOSITION | MF_POPUP | MF_STRING, (UINT_PTR)sub.Detach(), title);
- 	else
--	{
--		m_Alpha.SetTransparent(FALSE);
--	}
++	else
 +		pMenu->AppendMenu(MF_POPUP | MF_STRING, (UINT_PTR)sub.Detach(), title);
++}
++
++// A checkable item at the end of "Quick Options".
++void CQPasteWnd::AddSelectTopMenuItem(CMenu* pMenu)
++{
++	const bool on = CGetSetOptions::GetProfileLong(_T("SelectTopOnShow"), RtlDefaults::SelectTopOnShow) != 0;
++	const wchar_t* title = L"\u05DE\u05E2\u05D1\u05E8 \u05DC\u05E8\u05D0\u05E9 \u05D4\u05E8\u05E9\u05D9\u05DE\u05D4 \u05D1\u05DB\u05DC \u05E4\u05EA\u05D9\u05D7\u05D4";
++	HMENU parent = NULL;
++	int position = 0;
++	if (FindSubMenuOf(pMenu->GetSafeHmenu(), ID_MENU_AUTOHIDE, parent, position))
++		::AppendMenuW(::GetSubMenu(parent, position), MF_STRING | (on ? MF_CHECKED : MF_UNCHECKED),
++			ID_SELECT_TOP_ON_SHOW, title);
+ 	else
++		pMenu->AppendMenu(MF_STRING | (on ? MF_CHECKED : MF_UNCHECKED), ID_SELECT_TOP_ON_SHOW, title);
++}
++
++void CQPasteWnd::OnSelectTopOnShowMenu()
++{
++	const bool on = CGetSetOptions::GetProfileLong(_T("SelectTopOnShow"), RtlDefaults::SelectTopOnShow) != 0;
++	CGetSetOptions::SetProfileLong(_T("SelectTopOnShow"), on ? 0 : 1);
++}
++
++void CQPasteWnd::SelectTopOnShow()
++{
++	if (CGetSetOptions::GetProfileLong(_T("SelectTopOnShow"), RtlDefaults::SelectTopOnShow) == 0)
++		return;
++
++	theApp.m_FocusID = -1;		// a later refill starts at the top too
++	if (::IsWindow(m_lstHeader.GetSafeHwnd()) && m_lstHeader.GetItemCount() > 0)
+ 	{
+-		m_Alpha.SetTransparent(FALSE);
++		m_lstHeader.EnsureVisible(0, FALSE);
++		int index = (int)CGetSetOptions::SelectedIndex();
++		if (index < 0 || index >= m_lstHeader.GetItemCount())
++			index = 0;
++		m_lstHeader.SetListPos(index);
+ 	}
  }
  
- void CQPasteWnd::OnTransparencyIncrease()
 diff --git a/src/QPasteWnd.h b/src/QPasteWnd.h
-index 2a42b5e..81fc414 100644
+index 2a42b5e..5b6f23a 100644
 --- a/src/QPasteWnd.h
 +++ b/src/QPasteWnd.h
-@@ -314,6 +314,10 @@ public:
+@@ -314,6 +314,15 @@ public:
  	bool DoActionToggleTransparency();
  	bool DoActionIncreaseTransparency();
  	bool DoActionDecreaseTransparency();
@@ -2682,10 +3438,15 @@ index 2a42b5e..81fc414 100644
 +	void AddOnTopTransparencyMenu(CMenu* pMenu);
 +	afx_msg void OnOnTopTransparency(UINT id);
 +	bool m_onTopTransparencyOff = false;	// toggled off for this run
++	bool m_grayscaleSetting = false;	// "GpuGrayscaleText"
++	void AddSelectTopMenuItem(CMenu* pMenu);
++	afx_msg void OnSelectTopOnShowMenu();
++	// "SelectTopOnShow": called just before the window appears.
++	void SelectTopOnShow();
  	bool DoActionEmailTo();
  	bool DoActionGmail();
  	bool DoActionEmailToAttachExport();
-@@ -346,6 +350,7 @@ public:
+@@ -346,6 +355,7 @@ public:
  	void ShowRightClickMenu();
  
  	void SetCurrentTransparency();
@@ -2693,7 +3454,7 @@ index 2a42b5e..81fc414 100644
  
      // Generated message map functions
  protected:
-@@ -356,6 +361,7 @@ protected:
+@@ -356,6 +366,7 @@ protected:
      afx_msg void OnSetFocus(CWnd *pOldWnd);
  	afx_msg void OnKillFocus(CWnd *pOldWnd);
      afx_msg void OnActivate(UINT nState, CWnd *pWndOther, BOOL bMinimized);
@@ -2701,6 +3462,36 @@ index 2a42b5e..81fc414 100644
      afx_msg void OnMenuLinesperrow1();
      afx_msg void OnMenuLinesperrow2();
      afx_msg void OnMenuLinesperrow3();
+diff --git a/src/QuickPaste.cpp b/src/QuickPaste.cpp
+index 778ae93..2a7cb09 100644
+--- a/src/QuickPaste.cpp
++++ b/src/QuickPaste.cpp
+@@ -98,8 +98,15 @@ void CQuickPaste::ShowQPasteWnd(CWnd *pParent, bool bAtPrevPos, bool bFromKeyboa
+ 		return;
+ 	}
+ 
++	// Appearing: hidden, or behind another window (always on top, rolled up).
++	// Checked before anything below brings the window forward.
++	const bool appearing = m_pwndPaste != NULL && IsWindow(m_pwndPaste->m_hWnd) &&
++		(!::IsWindowVisible(m_pwndPaste->m_hWnd) || ::GetForegroundWindow() != m_pwndPaste->m_hWnd);
++
+ 	if(CGetSetOptions::m_bShowPersistent && m_pwndPaste != NULL)
+ 	{
++		if (appearing)
++			m_pwndPaste->SelectTopOnShow();
+ 		m_pwndPaste->ShowWindow(SW_SHOW);
+ 		m_pwndPaste->MinMaxWindow(FORCE_MAX);
+ 		m_pwndPaste->SetForegroundWindow();
+@@ -237,6 +244,9 @@ void CQuickPaste::ShowQPasteWnd(CWnd *pParent, bool bAtPrevPos, bool bFromKeyboa
+ 		adjustRect = true;
+ 	}	
+ 
++	if (appearing)
++		m_pwndPaste->SelectTopOnShow();
++
+ 	//If minimized
+ 	if (m_pwndPaste->IsIconic())
+ 	{
 diff --git a/src/RtlText.h b/src/RtlText.h
 new file mode 100644
 index 0000000..78cedb7
@@ -3124,10 +3915,10 @@ index 0000000..78cedb7
 +}
 diff --git a/src/Squircle.h b/src/Squircle.h
 new file mode 100644
-index 0000000..989381a
+index 0000000..93447ff
 --- /dev/null
 +++ b/src/Squircle.h
-@@ -0,0 +1,480 @@
+@@ -0,0 +1,605 @@
 +// Squircle.h - superellipse ("squircle") corners, a smooth border and a soft
 +// three-layer drop shadow for a popup window. Pure Win32, header-only: Squircle::Attach() and nothing else.
 +//
@@ -3151,6 +3942,7 @@ index 0000000..989381a
 +#include <commctrl.h>
 +#include <math.h>
 +#include <vector>
++#include "CornerShape.h"
 +
 +#ifdef _MSC_VER
 +#pragma comment(lib, "comctl32.lib")
@@ -3163,6 +3955,7 @@ index 0000000..989381a
 +        int w, h;           // window size in pixels
 +        double r;           // corner radius
 +        double n;           // exponent: 2 = circle, 4 = squircle
++        const CornerShape::Curve* curve = nullptr;  // other algorithm, or superellipse
 +    };
 +
 +    // Is the point inside the shape shrunk by 'inset' pixels?
@@ -3178,27 +3971,51 @@ index 0000000..989381a
 +        const double cy = (y < inset + r) ? inset + r - y : (y > bottom - r ? y - (bottom - r) : 0);
 +        if (cx <= 0 || cy <= 0)
 +            return true;
++        if (s.curve)
++            return s.curve->Inside(1 - cx / r, 1 - cy / r);
 +        return pow(cx / r, s.n) + pow(cy / r, s.n) <= 1.0;
 +    }
 +
 +    inline HRGN MakeRegion(const Shape& s, int inset)
 +    {
 +        const double r = (s.r - inset > 0) ? s.r - inset : 0;
-+        const int steps = (int)r + 8;
++        // The corners are mirror images: one quarter is calculated, as offsets
++        // from the corner's centre, from the side edge to the top edge.
++        std::vector<CornerShape::Point> quarter;
++        if (s.curve)
++        {
++            quarter = s.curve->Points();
++            for (CornerShape::Point& p : quarter)
++            {
++                p.u = r * (1 - p.u);
++                p.v = r * (1 - p.v);
++            }
++        }
++        else
++        {
++            const int steps = (int)r + 8;
++            quarter.reserve(steps + 1);
++            for (int i = 0; i <= steps; ++i)
++            {
++                const double t = i * 1.5707963267948966 / steps;
++                const CornerShape::Point p = { pow(fabs(cos(t)), 2.0 / s.n) * r,
++                                               pow(fabs(sin(t)), 2.0 / s.n) * r };
++                quarter.push_back(p);
++            }
++        }
++        const size_t n = quarter.size();
 +        std::vector<POINT> pts;
-+        pts.reserve(4 * (steps + 1));
++        pts.reserve(4 * n);
 +        // Corner centres, clockwise from top-left, with the quadrant signs.
 +        const double cx[4] = { inset + r, s.w - inset - r, s.w - inset - r, inset + r };
 +        const double cy[4] = { inset + r, inset + r, s.h - inset - r, s.h - inset - r };
 +        const int sx[4] = { -1, 1, 1, -1 }, sy[4] = { -1, -1, 1, 1 };
 +        for (int q = 0; q < 4; ++q)
-+            for (int i = 0; i <= steps; ++i)
++            for (size_t i = 0; i < n; ++i)
 +            {
 +                // Walk each quadrant in clockwise order.
-+                const double t = (q % 2 == 0 ? i : steps - i) * 1.5707963267948966 / steps;
-+                const double px = pow(fabs(cos(t)), 2.0 / s.n) * r;
-+                const double py = pow(fabs(sin(t)), 2.0 / s.n) * r;
-+                POINT p = { (LONG)floor(cx[q] + sx[q] * px + 0.5), (LONG)floor(cy[q] + sy[q] * py + 0.5) };
++                const CornerShape::Point& c = quarter[q % 2 == 0 ? i : n - 1 - i];
++                POINT p = { (LONG)floor(cx[q] + sx[q] * c.u + 0.5), (LONG)floor(cy[q] + sy[q] * c.v + 0.5) };
 +                pts.push_back(p);
 +            }
 +        return CreatePolygonRgn(pts.data(), (int)pts.size(), WINDING);
@@ -3240,6 +4057,8 @@ index 0000000..989381a
 +    {
 +        const double qx = fabs(x - s.w * 0.5) - (s.w * 0.5 - s.r);
 +        const double qy = fabs(y - s.h * 0.5) - (s.h * 0.5 - s.r);
++        if (s.curve && s.r > 0 && qx > 0 && qy > 0)
++            return s.r * s.curve->Distance(1 - qx / s.r, 1 - qy / s.r);
 +        if (qx > 0 && qy > 0)
 +            return pow(pow(qx, s.n) + pow(qy, s.n), 1.0 / s.n) - s.r;
 +        return (qx > qy ? qx : qy) - s.r;
@@ -3260,38 +4079,54 @@ index 0000000..989381a
 +        return 1.0 - clear;
 +    }
 +
-+    // Draws the anti-aliased ring of 'border' pixels and the shadow outside the
-+    // shape, as premultiplied BGRA. The canvas is the window plus the margins.
-+    inline void RenderFrame(DWORD* bits, const Shape& s, const Margins& m,
-+                            int border, COLORREF color, int dpi, int strength)
++    // ------------------------------------------------------------ the cache
++    // The corners are mirror images, and their pixels depend only on radius,
++    // curve, DPI and shadow - not on the window's size. So the ring and the
++    // shadow are calculated once, for a window just large enough to hold the
++    // corners (only its left half; the right half is mirrored). Any larger
++    // window is assembled from it: corners copied, the middle column and row
++    // repeated. Resizing and rolling up therefore calculate nothing again.
++    struct Tile
 +    {
-+        const int cr = GetRValue(color), cg = GetGValue(color), cb = GetBValue(color);
-+        const int edge = (int)ceil(s.r) + 1;      // size of the curved corner area
-+        const int width = s.w + m.left + m.right;
-+        const int height = s.h + m.top + m.bottom;
-+        const double k = dpi / 96.0, power = strength / 100.0;
-+        // Ordered dithering hides the steps of a very faint 8-bit gradient.
-+        static const int bayer[4][4] = {
-+            { 0, 8, 2, 10 }, { 12, 4, 14, 6 }, { 3, 11, 1, 9 }, { 15, 7, 13, 5 } };
-+        // Along a straight side the shadow depends on one coordinate only, so
-+        // it is calculated once per row or column. 'reach' = corner + offset.
-+        const int reach = edge + (int)ceil(LAYERS[2].dy * k) + 1;
-+        std::vector<double> column(width, -1.0);
++        int w, h;                       // the reference window
++        double r, n;
++        const CornerShape::Curve* curve;
++        int border, dpi, strength;
++        int width, height;              // reference window plus margins
++        std::vector<BYTE> ring;         // ring opacity, 0..255
++        std::vector<double> shadow;     // shadow opacity outside the shape
++    };
 +
-+        for (int Y = 0; Y < height; ++Y)
++    // Number of times corner pixels were really calculated (used by the tests).
++    inline int& TileBuilds()
++    {
++        static int count = 0;
++        return count;
++    }
++
++    inline void BuildTile(Tile& t, const Margins& m)
++    {
++        const Shape s = { t.w, t.h, t.r, t.n, t.curve };
++        const int edge = (int)ceil(s.r) + 1;      // size of the curved corner area
++        const int border = t.border;
++        const double k = t.dpi / 96.0, power = t.strength / 100.0;
++        t.width = s.w + m.left + m.right;
++        t.height = s.h + m.top + m.bottom;
++        t.ring.assign((size_t)t.width * t.height, 0);
++        t.shadow.assign((size_t)t.width * t.height, 0.0);
++
++        for (int Y = 0; Y < t.height; ++Y)
 +        {
 +            const int y = Y - m.top;              // window coordinates
 +            const bool rowInside = y >= 0 && y < s.h;
 +            const bool cornerY = y < edge || y >= s.h - edge;
 +            const bool bandY = y < border || y >= s.h - border;
-+            const bool middleY = y >= reach && y < s.h - reach;
-+            double row = -1.0;
-+            for (int X = 0; X < width; ++X)
++            for (int X = 0; X < (t.width + 1) / 2; ++X)
 +            {
 +                const int x = X - m.left;
 +                const bool inWindow = rowInside && x >= 0 && x < s.w;
 +                const bool cornerX = x < edge || x >= s.w - edge;
-+                int ring = 0;                     // ring opacity, 0..255
++                int ring = 0;
 +                double outside = 1.0;             // part of the pixel outside
 +                if (inWindow && cornerX && cornerY)
 +                {
@@ -3315,24 +4150,91 @@ index 0000000..989381a
 +                    outside = 0;
 +                    if (bandY || x < border || x >= s.w - border)
 +                        ring = 255;               // straight edge
-+                    else if (!cornerY)
++                }
++                const double shadow = (t.strength > 0 && outside > 0)
++                    ? ShadowAt(s, x + 0.5, y + 0.5, k, power) * outside : 0.0;
++                const size_t left = (size_t)Y * t.width + X;
++                const size_t right = (size_t)Y * t.width + (t.width - 1 - X);
++                t.ring[left] = t.ring[right] = (BYTE)ring;
++                t.shadow[left] = t.shadow[right] = shadow;
++            }
++        }
++        ++TileBuilds();
++    }
++
++    // Two are kept: the open and the rolled-up window. UI thread only.
++    inline const Tile& CornerTile(int w, int h, const Shape& s, const Margins& m,
++                                  int border, int dpi, int strength)
++    {
++        static Tile tiles[2] = {};
++        static int last = 0;
++        for (int i = 0; i < 2; ++i)
++        {
++            const Tile& t = tiles[i];
++            if (t.width > 0 && t.w == w && t.h == h && t.r == s.r && t.n == s.n && t.curve == s.curve &&
++                t.border == border && t.dpi == dpi && t.strength == strength)
++            {
++                last = i;
++                return t;
++            }
++        }
++        last = 1 - last;                          // replace the older one
++        Tile& t = tiles[last];
++        t.w = w; t.h = h; t.r = s.r; t.n = s.n; t.curve = s.curve;
++        t.border = border; t.dpi = dpi; t.strength = strength;
++        BuildTile(t, m);
++        return t;
++    }
++
++    // Draws the anti-aliased ring of 'border' pixels and the shadow outside the
++    // shape, as premultiplied BGRA. The canvas is the window plus the margins.
++    inline void RenderFrame(DWORD* bits, const Shape& s, const Margins& m,
++                            int border, COLORREF color, int dpi, int strength)
++    {
++        const int cr = GetRValue(color), cg = GetGValue(color), cb = GetBValue(color);
++        const int width = s.w + m.left + m.right;
++        const int height = s.h + m.top + m.bottom;
++        // Ordered dithering hides the steps of a very faint 8-bit gradient.
++        static const int bayer[4][4] = {
++            { 0, 8, 2, 10 }, { 12, 4, 14, 6 }, { 3, 11, 1, 9 }, { 15, 7, 13, 5 } };
++        // 'reach' = corner + shadow offset: beyond it a side looks the same
++        // everywhere, so one column (row) of it stands for all.
++        const int reach = (int)ceil(s.r) + 1 + (int)ceil(LAYERS[2].dy * dpi / 96.0) + 1;
++        const int minimal = 2 * reach + 1;
++        const Tile& t = CornerTile(s.w < minimal ? s.w : minimal, s.h < minimal ? s.h : minimal,
++                                   s, m, border, dpi, strength);
++
++        for (int Y = 0; Y < height; ++Y)
++        {
++            int y = Y - m.top;
++            if (s.h > t.h)
++                y = y >= s.h - reach ? y - (s.h - t.h) : (y > reach ? reach : y);
++            const size_t row = (size_t)(y + m.top) * t.width;
++            for (int X = 0; X < width; ++X)
++            {
++                int x = X - m.left;
++                bool middle = false;
++                if (s.w > t.w)
++                {
++                    if (x >= s.w - reach)
++                        x -= s.w - t.w;
++                    else if (x >= reach)
 +                    {
-+                        X = s.w - border - 1 + m.left;  // skip the empty middle
-+                        continue;
++                        x = reach;
++                        middle = true;
 +                    }
 +                }
-+
-+                int alpha = ring;
-+                if (strength > 0 && outside > 0)
++                const size_t at = row + x + m.left;
++                const int ring = t.ring[at];
++                const double shadow = t.shadow[at];
++                if (middle && !ring && shadow == 0)
 +                {
-+                    double value;
-+                    if (x >= reach && x < s.w - reach)      // top or bottom side
-+                        value = (row < 0) ? (row = ShadowAt(s, x + 0.5, y + 0.5, k, power)) : row;
-+                    else if (middleY)                       // left or right side
-+                        value = (column[X] < 0) ? (column[X] = ShadowAt(s, x + 0.5, y + 0.5, k, power)) : column[X];
-+                    else                                    // around a corner
-+                        value = ShadowAt(s, x + 0.5, y + 0.5, k, power);
-+                    const double shadow = value * outside;
++                    X = m.left + s.w - reach - 1;     // skip the empty middle
++                    continue;
++                }
++                int alpha = ring;
++                if (shadow > 0)
++                {
 +                    // Black under the ring: only the opacity grows.
 +                    int extra = (int)(shadow * (255 - ring) + (bayer[Y & 3][X & 3] + 0.5) / 16.0);
 +                    if (extra > 255 - ring) extra = 255 - ring;
@@ -3351,6 +4253,7 @@ index 0000000..989381a
 +        const COLORREF* color;      // read live, the owner may change it
 +        int radius, exponent10;     // logical pixels; exponent x 10
 +        int shadow;                 // strength in percent, 0 = none
++        const CornerShape::Curve* curve;    // NULL = superellipse; must outlive the window
 +        bool moving;
 +        bool hold;                  // inside a batch: update later
 +        // what is currently applied, to avoid needless work
@@ -3358,6 +4261,8 @@ index 0000000..989381a
 +        int rimW, rimH, rimDpi;
 +        COLORREF rimColor;
 +        BYTE rimAlpha;
++        HRGN ring;                  // the painted border, kept while the size is
++        int ringW, ringH, ringDpi;
 +    };
 +
 +    inline int Dpi(HWND w)
@@ -3375,7 +4280,7 @@ index 0000000..989381a
 +        RECT rc;
 +        GetWindowRect(w, &rc);
 +        Shape s = { rc.right - rc.left, rc.bottom - rc.top,
-+                    (double)MulDiv(st.radius, Dpi(w), 96), st.exponent10 / 10.0 };
++                    (double)MulDiv(st.radius, Dpi(w), 96), st.exponent10 / 10.0, st.curve };
 +        const int half = (s.w < s.h ? s.w : s.h) / 2;   // rolled-up window
 +        if (s.r > half) s.r = half;
 +        return s;
@@ -3393,19 +4298,25 @@ index 0000000..989381a
 +    }
 +
 +    // The curved border painted by the window itself (visible while dragging).
-+    inline void PaintBorder(HWND w, const State& st)
++    inline void PaintBorder(HWND w, State& st)
 +    {
 +        const Shape s = ShapeOf(w, st);
-+        HRGN ring = MakeRegion(s, 0);
-+        HRGN inner = MakeRegion(s, BorderPx(w));
-+        CombineRgn(ring, ring, inner, RGN_DIFF);
++        const int dpi = Dpi(w);
++        if (!st.ring || st.ringW != s.w || st.ringH != s.h || st.ringDpi != dpi)
++        {
++            if (st.ring)
++                DeleteObject(st.ring);
++            st.ring = MakeRegion(s, 0);
++            HRGN inner = MakeRegion(s, BorderPx(w));
++            CombineRgn(st.ring, st.ring, inner, RGN_DIFF);
++            DeleteObject(inner);
++            st.ringW = s.w; st.ringH = s.h; st.ringDpi = dpi;
++        }
 +        HDC dc = GetWindowDC(w);
 +        HBRUSH brush = CreateSolidBrush(*st.color);
-+        FillRgn(dc, ring, brush);
++        FillRgn(dc, st.ring, brush);
 +        DeleteObject(brush);
 +        ReleaseDC(w, dc);
-+        DeleteObject(inner);
-+        DeleteObject(ring);
 +    }
 +
 +    // Sent by WindowFade.h after it changed the window's transparency.
@@ -3539,6 +4450,8 @@ index 0000000..989381a
 +            RemoveWindowSubclass(w, Proc, id);
 +            if (st->rim && IsWindow(st->rim))
 +                DestroyWindow(st->rim);
++            if (st->ring)
++                DeleteObject(st->ring);
 +            delete st;
 +            return DefSubclassProc(w, msg, wp, lp);
 +        }
@@ -3571,7 +4484,9 @@ index 0000000..989381a
 +
 +    // radius: logical pixels (0 = square). exponent10: 40 means 4.0.
 +    // shadow: strength in percent (0 = none, 100 = normal).
-+    inline void Attach(HWND w, const COLORREF* color, int radius, int exponent10, int shadow)
++    // curve: corner algorithm from CornerShape.h, NULL = superellipse.
++    inline void Attach(HWND w, const COLORREF* color, int radius, int exponent10, int shadow,
++                       const CornerShape::Curve* curve = nullptr)
 +    {
 +        if (radius <= 0 && shadow <= 0)
 +            return;
@@ -3594,6 +4509,7 @@ index 0000000..989381a
 +        st->radius = radius;
 +        st->exponent10 = exponent10;
 +        st->shadow = shadow;
++        st->curve = curve;
 +        st->rim = CreateWindowExW(
 +            WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
 +            className, L"", WS_POPUP, 0, 0, 0, 0, w, NULL, wc.hInstance, NULL);
