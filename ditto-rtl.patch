@@ -1,8 +1,8 @@
 diff --git a/src/AdvGeneral.cpp b/src/AdvGeneral.cpp
-index 78c122c..ccff90c 100644
+index 78c122c..7a24122 100644
 --- a/src/AdvGeneral.cpp
 +++ b/src/AdvGeneral.cpp
-@@ -164,6 +164,217 @@ END_MESSAGE_MAP()
+@@ -164,6 +164,221 @@ END_MESSAGE_MAP()
  #define SETTING_USE_MODERN_SCROLLBAR 110
  #define SETTING_ENFORCE_CLIPBOARD_IGNORE_FORMATS 111
  
@@ -28,6 +28,10 @@ index 78c122c..ccff90c 100644
 +			{ _T("At mouse cursor"), _T("At text caret"), _T("At previous position") }, { POS_AT_CURSOR, POS_AT_CARET, POS_AT_PREVIOUS },
 +			L"\u05D4\u05D9\u05DB\u05DF \u05D9\u05D9\u05E4\u05EA\u05D7 \u05D7\u05DC\u05D5\u05DF \u05E8\u05E9\u05D9\u05DE\u05EA \u05D4\u05D4\u05E2\u05EA\u05E7\u05D5\u05EA: \u05DC\u05D9\u05D3 \u05E1\u05DE\u05DF \u05D4\u05E2\u05DB\u05D1\u05E8, \u05DC\u05D9\u05D3 \u05E1\u05DE\u05DF \u05D4\u05D8\u05E7\u05E1\u05D8, \u05D0\u05D5 \u05D1\u05DE\u05E7\u05D5\u05DD \u05D4\u05D0\u05D7\u05E8\u05D5\u05DF \u05E9\u05D1\u05D5 \u05D4\u05D9\u05D4.",
 +			L"Where the clip list opens: at the mouse cursor, at the text caret, or where it was last." },
++		{ _T("AboveStartMenu"), _T("Show above the Start menu (needs install_uiaccess)"), RTL_BOOL, RtlDefaults::AboveStartMenu, 0, 1,
++			{  }, {  },
++			L"\u05DB\u05E9\u05D4\u05EA\u05D5\u05DB\u05E0\u05D4 \u05DE\u05D5\u05EA\u05E7\u05E0\u05EA \u05E2\u05DD install_uiaccess, \u05D7\u05DC\u05D5\u05DF \u05D4\u05E8\u05E9\u05D9\u05DE\u05D4 \u05DE\u05D5\u05E4\u05D9\u05E2 \u05DE\u05E2\u05DC \u05DB\u05DC \u05D4\u05D7\u05DC\u05D5\u05E0\u05D5\u05EA, \u05D2\u05DD \u05DE\u05E2\u05DC \u05EA\u05E4\u05E8\u05D9\u05D8 \"\u05D4\u05EA\u05D7\u05DC\".",
++			L"With Ditto installed by install_uiaccess, the clip list appears above every window, the Start menu too." },
 +		{ _T("SelectTopOnShow"), _T("Select the top of the list on every open"), RTL_BOOL, RtlDefaults::SelectTopOnShow, 0, 1,
 +			{  }, {  },
 +			L"\u05D1\u05DB\u05DC \u05E4\u05E2\u05DD \u05E9\u05D4\u05D7\u05DC\u05D5\u05DF \u05DE\u05D5\u05E4\u05D9\u05E2, \u05DE\u05DC\u05D1\u05DF \u05D4\u05D1\u05D7\u05D9\u05E8\u05D4 \u05D7\u05D5\u05D6\u05E8 \u05DC\u05EA\u05D7\u05D9\u05DC\u05EA \u05D4\u05E8\u05E9\u05D9\u05DE\u05D4. \u05D0\u05E4\u05E9\u05E8 \u05D2\u05DD \u05DE\u05EA\u05E4\u05E8\u05D9\u05D8 \"\u05D0\u05E4\u05E9\u05E8\u05D5\u05D9\u05D5\u05EA \u05DE\u05D4\u05D9\u05E8\u05D5\u05EA\".",
@@ -220,7 +224,7 @@ index 78c122c..ccff90c 100644
  BOOL CAdvGeneral::OnInitDialog()
  {
  	CDialogEx::OnInitDialog();
-@@ -173,6 +384,8 @@ BOOL CAdvGeneral::OnInitDialog()
+@@ -173,6 +388,8 @@ BOOL CAdvGeneral::OnInitDialog()
  	HICON b = (HICON)LoadImage(AfxGetInstanceHandle(), MAKEINTRESOURCE(IDR_MAINFRAME), IMAGE_ICON, 64, 64, LR_SHARED);
  	SetIcon(b, TRUE);
  
@@ -229,7 +233,7 @@ index 78c122c..ccff90c 100644
  	CMFCPropertyGridProperty * pGroupTest = new CMFCPropertyGridProperty( _T( "Ditto" ) );
  	m_propertyGrid.AddProperty(pGroupTest);
  
-@@ -194,6 +407,10 @@ BOOL CAdvGeneral::OnInitDialog()
+@@ -194,6 +411,10 @@ BOOL CAdvGeneral::OnInitDialog()
  
  	m_propertyGrid.SetFont(this->GetFont());	
  
@@ -240,7 +244,7 @@ index 78c122c..ccff90c 100644
  	pGroupTest->AddSubItem(new CMFCPropertyGridProperty(_T("Activate window delay (100ms default)"), (long)CGetSetOptions::SendKeysDelay(), _T(""), SETTING_ACTIVATE_WINDOW_DELAY));
  
  	AddTrueFalse(pGroupTest, _T("Add file drop when dragging clips"), CGetSetOptions::GetAddCFHDROP_OnDrag(), SETTING_ADD_CF_HDROP_ON_DRAG);
-@@ -412,6 +629,13 @@ void CAdvGeneral::OnBnClickedOk()
+@@ -412,6 +633,13 @@ void CAdvGeneral::OnBnClickedOk()
  			COleVariant iOrig = prop->GetOriginalValue();
  			LPVARIANT pOrigValue = (LPVARIANT)iOrig;
  
@@ -291,10 +295,18 @@ index 0588659..fdf37b2 100644
  	afx_msg void OnBnClickedOk();
  	afx_msg void OnSize(UINT nType, int cx, int cy);
 diff --git a/src/CP_Main.cpp b/src/CP_Main.cpp
-index a527f98..850843e 100644
+index a527f98..fde3958 100644
 --- a/src/CP_Main.cpp
 +++ b/src/CP_Main.cpp
-@@ -904,6 +904,7 @@ void CCP_MainApp::ShowPersistent(bool bVal)
+@@ -16,6 +16,7 @@
+ #include "ShowTaskBarIcon.h"
+ #include "NoDbFrameWnd.h"
+ #include <clocale>
++#include "UiAccess.h"
+ 
+ #ifdef _DEBUG
+ #define new DEBUG_NEW
+@@ -904,6 +905,7 @@ void CCP_MainApp::ShowPersistent(bool bVal)
  		ASSERT(QPasteWnd());
  		QPasteWnd()->SetCaptionColorActive(CGetSetOptions::m_bShowPersistent, theApp.GetConnectCV());
  		QPasteWnd()->RefreshNc();
@@ -302,6 +314,50 @@ index a527f98..850843e 100644
  	}
  }
  
+@@ -1231,7 +1233,8 @@ bool CCP_MainApp::EditItems(CClipIDs &Ids, bool bShowError, bool forceTextEdit)
+ 		
+ 		sei.nShow = SW_NORMAL;
+ 
+-		if (ShellExecuteEx(&sei) == FALSE)
++		if (!UiAccess::OpenNormally(sei.lpFile, sei.lpParameters, sei.nShow) &&
++			ShellExecuteEx(&sei) == FALSE)
+ 		{
+ 			Log(StrF(_T("ShellExecuteEx failed, not editing clipid: %d"), id));
+ 			continue;
+diff --git a/src/ClipCompare.cpp b/src/ClipCompare.cpp
+index cbbe5a0..6f4ee82 100644
+--- a/src/ClipCompare.cpp
++++ b/src/ClipCompare.cpp
+@@ -2,6 +2,7 @@
+ #include "ClipCompare.h"
+ #include "Misc.h"
+ #include "Options.h"
++#include "UiAccess.h"
+ 
+ CClipCompare::CClipCompare(void)
+ {
+@@ -61,7 +62,8 @@ void CClipCompare::Compare(int leftId, int rightId)
+ 
+ 					Log(StrF(_T("Comparing two clips, left Id %d, right Id %d, Path: %s %s"), leftId, rightId, path, csParam));
+ 
+-					if (!ShellExecuteEx(&sei))
++					if (!UiAccess::OpenNormally(sei.lpFile, sei.lpParameters, sei.nShow) &&
++						!ShellExecuteEx(&sei))
+ 					{
+ 					}
+ 				}
+@@ -69,7 +71,10 @@ void CClipCompare::Compare(int leftId, int rightId)
+ 				{
+ 					Log(StrF(_T("CClipCompare::Compare, No Valid compare apps, not doing compare")));
+ 
+-					ShellExecute(NULL, _T("open"), _T("http://winmerge.org/"), NULL,NULL, SW_SHOW);
++					if (!UiAccess::OpenNormally(L"http://winmerge.org/", NULL, SW_SHOW))
++					{
++						ShellExecute(NULL, _T("open"), _T("http://winmerge.org/"), NULL,NULL, SW_SHOW);
++					}
+ 				}
+ 			}
+ 			else	
 diff --git a/src/ClipTrim.h b/src/ClipTrim.h
 new file mode 100644
 index 0000000..1e42d7b
@@ -2205,6 +2261,29 @@ index 0000000..679bcb6
 +        EnumThreadWindows(GetCurrentThreadId(), Apply, (LPARAM)&request);
 +    }
 +}
+diff --git a/src/HyperLink.cpp b/src/HyperLink.cpp
+index aadc977..a10af71 100644
+--- a/src/HyperLink.cpp
++++ b/src/HyperLink.cpp
+@@ -19,6 +19,7 @@
+ #include "stdafx.h"
+ #include "HyperLink.h"
+ #include "..\Shared\TextConvert.h"
++#include "UiAccess.h"
+ 
+ #ifdef _DEBUG
+ #define new DEBUG_NEW
+@@ -396,6 +397,10 @@ HINSTANCE CHyperLink::GotoURL(LPCTSTR url, int showcmd)
+ {
+     TCHAR key[MAX_PATH + MAX_PATH];
+ 
++    // With UIAccess, let Explorer open it (UiAccess.h).
++    if (UiAccess::OpenNormally(url, NULL, showcmd))
++        return (HINSTANCE)(HINSTANCE_ERROR + 1);
++
+     // First try ShellExecute()
+     HINSTANCE result = ShellExecute(NULL, _T("open"), url, NULL,NULL, showcmd);
+ 
 diff --git a/src/MacCaption.h b/src/MacCaption.h
 new file mode 100644
 index 0000000..4bba0f5
@@ -2451,7 +2530,7 @@ index d2ea6a0..1fb7c62 100644
  	int diameter = radius * 2;
  	
 diff --git a/src/Options.cpp b/src/Options.cpp
-index 3bb1a93..fdaba2d 100644
+index 3bb1a93..d01b098 100644
 --- a/src/Options.cpp
 +++ b/src/Options.cpp
 @@ -874,6 +874,32 @@ BOOL CGetSetOptions::SetTransparencyPercent(long lPercent)
@@ -2487,6 +2566,18 @@ index 3bb1a93..fdaba2d 100644
  long CGetSetOptions::GetTransparencyPercent()
  {
  	long lValue = GetProfileLong("TransparencyPercent", 14);
+@@ -923,9 +949,9 @@ void CGetSetOptions::SetRunOnStartUp(BOOL bRun)
+ 
+ 	if(bRun)
+ 	{
+-		CString sExeName = GetExeFileName();
++		CString sExeName = _T("\"") + GetExeFileName() + _T("\"");
+ 		::RegSetValueEx(hkRun, GetAppName(), NULL, REG_SZ,
+-			(BYTE*)(LPCTSTR)sExeName, sExeName.GetLength()*sizeof(TCHAR));
++			(BYTE*)(LPCTSTR)sExeName, (sExeName.GetLength() + 1)*sizeof(TCHAR));
+ 	} 
+ 	else 
+ 	{
 @@ -955,7 +981,7 @@ BOOL CGetSetOptions::SetQuickPastePosition(long lPosition)
  
  long CGetSetOptions::GetQuickPastePosition()
@@ -2497,10 +2588,10 @@ index 3bb1a93..fdaba2d 100644
  
  BOOL CGetSetOptions::SetQuickPasteSize(CSize size)
 diff --git a/src/Options.h b/src/Options.h
-index 9f1196f..80ec10d 100644
+index 9f1196f..e5fee2a 100644
 --- a/src/Options.h
 +++ b/src/Options.h
-@@ -4,6 +4,33 @@
+@@ -4,6 +4,34 @@
  #include "RegExFilterHelper.h"
  #include "ChaiScriptXml.h"
  #include <set>
@@ -2510,6 +2601,7 @@ index 9f1196f..80ec10d 100644
 +// used where a setting is read and by the advanced options window.
 +namespace RtlDefaults
 +{
++	const long AboveStartMenu = 1;				// with UIAccess only
 +	const long UseGpuList = 1;
 +	const long GpuGrayscaleText = 0;			// 0 = ClearType
 +	const long GpuDWriteMetrics = 1;
@@ -2534,7 +2626,7 @@ index 9f1196f..80ec10d 100644
  
  #define MAX_SEND_CLIENTS	15
  class CSendClients
-@@ -119,6 +146,13 @@ public:
+@@ -119,6 +147,13 @@ public:
  
  	static BOOL SetTransparencyPercent(long lPercent);
  	static long GetTransparencyPercent();
@@ -3121,7 +3213,7 @@ index 01ef076..6d15a72 100644
  
  /////////////////////////////////////////////////////////////////////////////
 diff --git a/src/QPasteWnd.cpp b/src/QPasteWnd.cpp
-index 08fedfc..80d58bd 100644
+index 08fedfc..d6e8ebf 100644
 --- a/src/QPasteWnd.cpp
 +++ b/src/QPasteWnd.cpp
 @@ -4,6 +4,16 @@
@@ -3141,7 +3233,15 @@ index 08fedfc..80d58bd 100644
  #include "ActionEnums.h"
  #include "CF_TextAggregator.h"
  #include "CF_UnicodeTextAggregator.h"
-@@ -101,6 +111,9 @@ BEGIN_MESSAGE_MAP(CQPasteWnd, CWndEx)
+@@ -28,6 +38,7 @@
+ #include <signal.h>
+ #include "CreateQRCodeImage.h"
+ #include "QRCodeViewer.h"
++#include "UiAccess.h"
+ 
+ #ifdef _DEBUG
+ #define new DEBUG_NEW
+@@ -101,6 +112,9 @@ BEGIN_MESSAGE_MAP(CQPasteWnd, CWndEx)
  	ON_WM_SETFOCUS()
  	ON_WM_KILLFOCUS()
  	ON_WM_ACTIVATE()
@@ -3151,7 +3251,7 @@ index 08fedfc..80d58bd 100644
  	ON_COMMAND(ID_MENU_LINESPERROW_1, OnMenuLinesperrow1)
  	ON_COMMAND(ID_MENU_LINESPERROW_2, OnMenuLinesperrow2)
  	ON_COMMAND(ID_MENU_LINESPERROW_3, OnMenuLinesperrow3)
-@@ -406,6 +419,12 @@ int CQPasteWnd::OnCreate(LPCREATESTRUCT lpCreateStruct)
+@@ -406,6 +420,12 @@ int CQPasteWnd::OnCreate(LPCREATESTRUCT lpCreateStruct)
  		return -1;
  	}
  
@@ -3164,7 +3264,7 @@ index 08fedfc..80d58bd 100644
  	HICON b = (HICON)LoadImage(AfxGetInstanceHandle(), MAKEINTRESOURCE(IDR_MAINFRAME), IMAGE_ICON, 64, 64, LR_SHARED);
  	SetIcon(b, TRUE);
  
-@@ -525,6 +544,20 @@ int CQPasteWnd::OnCreate(LPCREATESTRUCT lpCreateStruct)
+@@ -525,6 +545,20 @@ int CQPasteWnd::OnCreate(LPCREATESTRUCT lpCreateStruct)
  
  	InvalidateNc();
  
@@ -3185,7 +3285,7 @@ index 08fedfc..80d58bd 100644
  	return 0;
  }
  
-@@ -741,6 +774,8 @@ void CQPasteWnd::MoveControls()
+@@ -741,6 +775,8 @@ void CQPasteWnd::MoveControls()
  		m_noSearchResultsStatic.ShowWindow(SW_HIDE);
  
  		m_lstHeader.MoveWindow(0, topOfListBox, cx + extraSize, cy - listBoxBottomOffset - topOfListBox + extraSize + 1);
@@ -3194,7 +3294,47 @@ index 08fedfc..80d58bd 100644
  		
  		// Update modern scrollbar position and visibility (only if enabled)
  		if (CGetSetOptions::m_useModernScrollBar)
-@@ -1738,10 +1773,22 @@ void CQPasteWnd::ShowRightClickMenu()
+@@ -799,6 +835,17 @@ void CQPasteWnd::OnKillFocus(CWnd* pOldWnd)
+ 	CWndEx::OnKillFocus(pOldWnd);
+ }
+ 
++void CQPasteWnd::SetAboveAll(bool on)
++{
++	if (!UiAccess::Active() || !IsWindow(m_hWnd) ||
++		!CGetSetOptions::GetProfileLong(_T("AboveStartMenu"), RtlDefaults::AboveStartMenu))
++		return;
++	// "Always on top" stays where it is when another window takes over.
++	if (!on && CGetSetOptions::m_bShowPersistent)
++		return;
++	UiAccess::SetOnTop(m_hWnd, on);
++}
++
+ void CQPasteWnd::OnActivate(UINT nState, CWnd* pWndOther, BOOL bMinimized)
+ {
+ 	CWndEx::OnActivate(nState, pWndOther, bMinimized);
+@@ -825,6 +872,12 @@ void CQPasteWnd::OnActivate(UINT nState, CWnd* pWndOther, BOOL bMinimized)
+ 			MinMaxWindow(FORCE_MIN);
+ 		}
+ 
++		// A window that stays open must not cover the program moved to.
++		if (CGetSetOptions::m_bDoNotHideOnDeactivate)
++		{
++			SetAboveAll(false);
++		}
++
+ 		//re register the global hot keys for the last ten
+ 		if (theApp.m_bAppExiting == false)
+ 		{
+@@ -837,6 +890,8 @@ void CQPasteWnd::OnActivate(UINT nState, CWnd* pWndOther, BOOL bMinimized)
+ 	{
+ 		if (bMinimized == FALSE)
+ 		{
++			SetAboveAll(true);
++
+ 			if (theApp.m_bShowingQuickPaste == false)
+ 			{
+ 				BOOL fillList = FALSE;
+@@ -1738,10 +1793,22 @@ void CQPasteWnd::ShowRightClickMenu()
  			cmSubMenu->CheckMenuItem(ID_MENU_SHOWSTARREDCLIPS, MF_CHECKED);
  		}
  
@@ -3217,7 +3357,7 @@ index 08fedfc..80d58bd 100644
  void CQPasteWnd::AddShowStarredClipsMenuItem(CMenu* pMenu)
  {
  	if (pMenu == NULL ||
-@@ -7278,6 +7325,9 @@ void CQPasteWnd::OnSystemButton()
+@@ -7278,6 +7345,9 @@ void CQPasteWnd::OnSystemButton()
  
  		SetMenuChecks(cmSubMenu);
  
@@ -3227,7 +3367,7 @@ index 08fedfc..80d58bd 100644
  		cmSubMenu->TrackPopupMenu(TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RIGHTBUTTON, pp.x, pp.y, this, NULL);
  	}
  }
-@@ -7888,14 +7938,33 @@ void CQPasteWnd::OnUpdateTransparency40(CCmdUI* pCmdUI)
+@@ -7888,14 +7958,33 @@ void CQPasteWnd::OnUpdateTransparency40(CCmdUI* pCmdUI)
  
  bool CQPasteWnd::DoActionToggleTransparency()
  {
@@ -3262,7 +3402,7 @@ index 08fedfc..80d58bd 100644
  	int current = CGetSetOptions::GetTransparencyPercent();
  	current += 5;
  	current = min(current, 100);
-@@ -7906,6 +7975,9 @@ bool CQPasteWnd::DoActionIncreaseTransparency()
+@@ -7906,6 +7995,9 @@ bool CQPasteWnd::DoActionIncreaseTransparency()
  
  bool CQPasteWnd::DoActionDecreaseTransparency()
  {
@@ -3272,7 +3412,7 @@ index 08fedfc..80d58bd 100644
  	int current = CGetSetOptions::GetTransparencyPercent();
  	current -= 5;
  	current = max(current, 0);
-@@ -8323,34 +8395,146 @@ void CQPasteWnd::SetTransparency(int percent)
+@@ -8323,34 +8415,146 @@ void CQPasteWnd::SetTransparency(int percent)
  	{
  		CGetSetOptions::SetTransparencyPercent(percent);
  		CGetSetOptions::SetEnableTransparency(TRUE);
@@ -3324,12 +3464,11 @@ index 08fedfc..80d58bd 100644
 +		m_DittoWindow.m_grayscaleText = captionGrayscale;
 +		InvalidateNc();
 +	}
- 
--		float fPercent = CGetSetOptions::GetTransparencyPercent() / (float)100.0;
++
 +	const float fPercent = percent / (float)100.0;
 +	WindowFade::SetTarget(m_hWnd, (BYTE)(OPACITY_MAX - (int)(fPercent * OPACITY_MAX)));
  
--		m_Alpha.SetOpacity(OPACITY_MAX - (int)(fPercent * OPACITY_MAX));
+-		float fPercent = CGetSetOptions::GetTransparencyPercent() / (float)100.0;
 +	if (::IsWindow(m_lstHeader.GetSafeHwnd()))
 +		m_lstHeader.Invalidate(FALSE);
 +}
@@ -3341,7 +3480,8 @@ index 08fedfc..80d58bd 100644
 +	m_onTopTransparencyOff = false;
 +	SetCurrentTransparency();
 +}
-+
+ 
+-		m_Alpha.SetOpacity(OPACITY_MAX - (int)(fPercent * OPACITY_MAX));
 +// Finds the submenu that holds the command 'id', and where it sits.
 +static bool FindSubMenuOf(HMENU menu, UINT id, HMENU& parent, int& position)
 +{
@@ -3359,7 +3499,7 @@ index 08fedfc..80d58bd 100644
 +			}
 +		if (FindSubMenuOf(sub, id, parent, position))
 +			return true;
-+	}
+ 	}
 +	return false;
 +}
 +
@@ -3384,7 +3524,7 @@ index 08fedfc..80d58bd 100644
 +			text.Format(_T("%d %%"), value);
 +		sub.AppendMenu(MF_STRING | (current == value ? MF_CHECKED : MF_UNCHECKED),
 +			ID_ON_TOP_TRANSPARENCY_0 + value, text);
- 	}
++	}
 +
 +	const wchar_t* title = L"\u05E9\u05E7\u05D9\u05E4\u05D5\u05EA \u05D1\"\u05EA\u05DE\u05D9\u05D3 \u05DE\u05E2\u05DC \u05D7\u05DC\u05D5\u05E0\u05D5\u05EA \u05D0\u05D7\u05E8\u05D9\u05DD\"";
 +	HMENU parent = NULL;
@@ -3433,10 +3573,10 @@ index 08fedfc..80d58bd 100644
  }
  
 diff --git a/src/QPasteWnd.h b/src/QPasteWnd.h
-index 2a42b5e..5b6f23a 100644
+index 2a42b5e..38b1b87 100644
 --- a/src/QPasteWnd.h
 +++ b/src/QPasteWnd.h
-@@ -314,6 +314,15 @@ public:
+@@ -314,6 +314,17 @@ public:
  	bool DoActionToggleTransparency();
  	bool DoActionIncreaseTransparency();
  	bool DoActionDecreaseTransparency();
@@ -3449,10 +3589,12 @@ index 2a42b5e..5b6f23a 100644
 +	afx_msg void OnSelectTopOnShowMenu();
 +	// "SelectTopOnShow": called just before the window appears.
 +	void SelectTopOnShow();
++	// "AboveStartMenu", with UIAccess only: above every window while in use.
++	void SetAboveAll(bool on);
  	bool DoActionEmailTo();
  	bool DoActionGmail();
  	bool DoActionEmailToAttachExport();
-@@ -346,6 +355,7 @@ public:
+@@ -346,6 +357,7 @@ public:
  	void ShowRightClickMenu();
  
  	void SetCurrentTransparency();
@@ -3460,7 +3602,7 @@ index 2a42b5e..5b6f23a 100644
  
      // Generated message map functions
  protected:
-@@ -356,6 +366,7 @@ protected:
+@@ -356,6 +368,7 @@ protected:
      afx_msg void OnSetFocus(CWnd *pOldWnd);
  	afx_msg void OnKillFocus(CWnd *pOldWnd);
      afx_msg void OnActivate(UINT nState, CWnd *pWndOther, BOOL bMinimized);
@@ -3469,10 +3611,10 @@ index 2a42b5e..5b6f23a 100644
      afx_msg void OnMenuLinesperrow2();
      afx_msg void OnMenuLinesperrow3();
 diff --git a/src/QuickPaste.cpp b/src/QuickPaste.cpp
-index 778ae93..2a7cb09 100644
+index 778ae93..57a4b54 100644
 --- a/src/QuickPaste.cpp
 +++ b/src/QuickPaste.cpp
-@@ -98,8 +98,15 @@ void CQuickPaste::ShowQPasteWnd(CWnd *pParent, bool bAtPrevPos, bool bFromKeyboa
+@@ -98,8 +98,16 @@ void CQuickPaste::ShowQPasteWnd(CWnd *pParent, bool bAtPrevPos, bool bFromKeyboa
  		return;
  	}
  
@@ -3485,10 +3627,11 @@ index 778ae93..2a7cb09 100644
  	{
 +		if (appearing)
 +			m_pwndPaste->SelectTopOnShow();
++		m_pwndPaste->SetAboveAll(true);
  		m_pwndPaste->ShowWindow(SW_SHOW);
  		m_pwndPaste->MinMaxWindow(FORCE_MAX);
  		m_pwndPaste->SetForegroundWindow();
-@@ -237,6 +244,9 @@ void CQuickPaste::ShowQPasteWnd(CWnd *pParent, bool bAtPrevPos, bool bFromKeyboa
+@@ -237,6 +245,9 @@ void CQuickPaste::ShowQPasteWnd(CWnd *pParent, bool bAtPrevPos, bool bFromKeyboa
  		adjustRect = true;
  	}	
  
@@ -3498,6 +3641,23 @@ index 778ae93..2a7cb09 100644
  	//If minimized
  	if (m_pwndPaste->IsIconic())
  	{
+@@ -283,6 +294,7 @@ void CQuickPaste::ShowQPasteWnd(CWnd *pParent, bool bAtPrevPos, bool bFromKeyboa
+ 
+ 
+ 		// Show the window
++		m_pwndPaste->SetAboveAll(true);
+ 		m_pwndPaste->ShowWindow(SW_SHOW);
+ 	}	
+ 
+@@ -297,6 +309,8 @@ void CQuickPaste::ShowQPasteWnd(CWnd *pParent, bool bAtPrevPos, bool bFromKeyboa
+ 	m_pwndPaste->RefreshScrollBarColors();
+ 	
+ 	m_pwndPaste->SetForegroundWindow();
++	// Again, now that the shadow and the text layer exist.
++	m_pwndPaste->SetAboveAll(true);
+ 
+ 	Log(StrF(_T("END of ShowQPasteWnd, AtPrevPos: %d, FromKeyboard: %d, RefillList: %d, Position, %d %d %d %d"), bAtPrevPos, bFromKeyboard, bReFillList, crRect.left, crRect.top, crRect.right, crRect.bottom));
+ 
 diff --git a/src/RtlText.h b/src/RtlText.h
 new file mode 100644
 index 0000000..78cedb7
@@ -5022,6 +5182,170 @@ index 08c6d68..95b5605 100644
  	void SaveWindowSize();
  	CString m_mouseDownOnLink;
  
+diff --git a/src/UAC_Helper.cpp b/src/UAC_Helper.cpp
+index d520dc3..04d0f5d 100644
+--- a/src/UAC_Helper.cpp
++++ b/src/UAC_Helper.cpp
+@@ -1,6 +1,7 @@
+ #include "stdafx.h"
+ #include "UAC_Helper.h"
+ #include "Misc.h"
++#include "UiAccess.h"
+ 
+ 
+ CUAC_Helper::CUAC_Helper(void)
+@@ -14,6 +15,12 @@ CUAC_Helper::~CUAC_Helper(void)
+ 
+ bool CUAC_Helper::PasteAsAdmin(HWND hWnd)
+ {
++	// With UIAccess the keys reach elevated windows; no helper process needed.
++	if (UiAccess::Active())
++	{
++		return false;
++	}
++
+ 	bool runningElevated = AmIRunningElevated();
+ 	bool theirRunningElevated = AreTheyRunningElevated(hWnd);
+ 
+diff --git a/src/UiAccess.h b/src/UiAccess.h
+new file mode 100644
+index 0000000..fcc6c82
+--- /dev/null
++++ b/src/UiAccess.h
+@@ -0,0 +1,133 @@
++// UiAccess.h - Ditto installed with UIAccess (install_uiaccess.bat).
++//
++// UIAccess is what lets a topmost window stand above the Start menu. It is only
++// given to a signed program in Program Files whose manifest asks for it; the
++// installer arranges that. Without it everything here does nothing.
++//
++// It also raises Ditto's integrity level, which the programs Ditto opens would
++// inherit, so those are started by the desktop's Explorer instead.
++#pragma once
++#include <windows.h>
++#include <ole2.h>
++#include <shlobj.h>
++#include <shlguid.h>
++#include <exdisp.h>
++#include <shldisp.h>
++#ifdef _MSC_VER
++#pragma comment(lib, "uuid.lib")
++#endif
++
++namespace UiAccess
++{
++    inline DWORD TokenValue(TOKEN_INFORMATION_CLASS what)
++    {
++        HANDLE token = NULL;
++        DWORD value = 0, size = 0;
++        if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))
++            return 0;
++        if (!GetTokenInformation(token, what, &value, sizeof(value), &size))
++            value = 0;
++        CloseHandle(token);
++        return value;
++    }
++
++    inline bool Active()
++    {
++        static const bool active = TokenValue(TokenUIAccess) != 0;
++        return active;
++    }
++
++    // Puts the paste window (and its shadow and text layer) on top of, or takes
++    // it out of, the topmost windows. In a UIAccess process "topmost" is above
++    // the Start menu.
++    inline void SetOnTop(HWND window, bool on)
++    {
++        const UINT flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
++        SetWindowPos(window, on ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, flags);
++        if (!on)
++            return;
++        const wchar_t* const layers[] = { L"DittoRim", L"DittoTextLayer" };
++        for (int i = 0; i < 2; ++i)
++        {
++            HWND layer = (HWND)GetPropW(window, layers[i]);
++            if (layer && IsWindow(layer))
++                SetWindowPos(layer, HWND_TOPMOST, 0, 0, 0, 0, flags | SWP_NOOWNERZORDER);
++        }
++    }
++
++    namespace Detail
++    {
++        template <class T> struct Com
++        {
++            T* p = NULL;
++            ~Com() { if (p) p->Release(); }
++            T* operator->() const { return p; }
++        };
++
++        struct Bstr
++        {
++            BSTR s;
++            explicit Bstr(const wchar_t* text) : s(SysAllocString(text ? text : L"")) {}
++            ~Bstr() { SysFreeString(s); }
++        };
++
++        // IShellDispatch2::ShellExecute of the desktop's Explorer.
++        inline bool ViaExplorer(const wchar_t* file, const wchar_t* parameters, int show)
++        {
++            Com<IShellWindows> windows;
++            if (FAILED(CoCreateInstance(__uuidof(ShellWindows), NULL, CLSCTX_LOCAL_SERVER,
++                                        IID_PPV_ARGS(&windows.p))))
++                return false;
++
++            VARIANT location, empty;
++            VariantInit(&location);
++            VariantInit(&empty);
++            location.vt = VT_I4;
++            location.lVal = CSIDL_DESKTOP;
++            long hwnd = 0;
++            Com<IDispatch> desktop;
++            if (windows->FindWindowSW(&location, &empty, SWC_DESKTOP, &hwnd,
++                                      SWFO_NEEDDISPATCH, &desktop.p) != S_OK || !desktop.p)
++                return false;
++
++            Com<IServiceProvider> provider;
++            Com<IShellBrowser> browser;
++            Com<IShellView> view;
++            Com<IDispatch> background;
++            Com<IShellFolderViewDual> folder;
++            Com<IDispatch> application;
++            Com<IShellDispatch2> shell;
++            if (FAILED(desktop->QueryInterface(IID_PPV_ARGS(&provider.p))) ||
++                FAILED(provider->QueryService(SID_STopLevelBrowser, IID_PPV_ARGS(&browser.p))) ||
++                FAILED(browser->QueryActiveShellView(&view.p)) ||
++                FAILED(view->GetItemObject(SVGIO_BACKGROUND, IID_PPV_ARGS(&background.p))) ||
++                FAILED(background->QueryInterface(IID_PPV_ARGS(&folder.p))) ||
++                FAILED(folder->get_Application(&application.p)) ||
++                FAILED(application->QueryInterface(IID_PPV_ARGS(&shell.p))))
++                return false;
++
++            Bstr path(file), args(parameters), directory(L""), verb(L"open");
++            VARIANT vArgs, vDirectory, vVerb, vShow;
++            VariantInit(&vArgs);      vArgs.vt = VT_BSTR;      vArgs.bstrVal = args.s;
++            VariantInit(&vDirectory); vDirectory.vt = VT_BSTR; vDirectory.bstrVal = directory.s;
++            VariantInit(&vVerb);      vVerb.vt = VT_BSTR;      vVerb.bstrVal = verb.s;
++            VariantInit(&vShow);      vShow.vt = VT_I4;        vShow.lVal = show;
++            AllowSetForegroundWindow(ASFW_ANY);
++            return SUCCEEDED(shell->ShellExecute(path.s, vArgs, vDirectory, vVerb, vShow));
++        }
++    }
++
++    // Opens a program, document or address without Ditto's raised level.
++    // false = nothing was started and the caller should start it the usual way:
++    // Ditto has no UIAccess, was run as administrator, or Explorer did not answer.
++    inline bool OpenNormally(const wchar_t* file, const wchar_t* parameters, int show)
++    {
++        if (!Active() || TokenValue(TokenElevation) != 0)
++            return false;
++        const HRESULT init = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
++        const bool started = Detail::ViaExplorer(file, parameters, show);
++        if (SUCCEEDED(init))
++            CoUninitialize();
++        return started;
++    }
++}
 diff --git a/src/WindowFade.h b/src/WindowFade.h
 new file mode 100644
 index 0000000..95e75ac
