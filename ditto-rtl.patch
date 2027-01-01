@@ -1,5 +1,5 @@
 diff --git a/src/AdvGeneral.cpp b/src/AdvGeneral.cpp
-index 78c122c..7a24122 100644
+index 78c122c..16794af 100644
 --- a/src/AdvGeneral.cpp
 +++ b/src/AdvGeneral.cpp
 @@ -164,6 +164,221 @@ END_MESSAGE_MAP()
@@ -17,17 +17,17 @@ index 78c122c..7a24122 100644
 +		const TCHAR* name;			// shown in the grid; * = restart needed
 +		RtlType type;
 +		long def, lowest, highest;
-+		const TCHAR* choices[3];	// RTL_CHOICE only
-+		long values[3];
++		const TCHAR* choices[4];	// RTL_CHOICE only
++		long values[4];
 +		const wchar_t* hebrew;		// description
 +		const wchar_t* english;
 +	};
 +
 +	const RtlSetting RTL_SETTINGS[] = {
-+		{ _T("ShowQuickPastePosition"), _T("Window position when opened"), RTL_CHOICE, POS_AT_CURSOR, 0, 0,
-+			{ _T("At mouse cursor"), _T("At text caret"), _T("At previous position") }, { POS_AT_CURSOR, POS_AT_CARET, POS_AT_PREVIOUS },
-+			L"\u05D4\u05D9\u05DB\u05DF \u05D9\u05D9\u05E4\u05EA\u05D7 \u05D7\u05DC\u05D5\u05DF \u05E8\u05E9\u05D9\u05DE\u05EA \u05D4\u05D4\u05E2\u05EA\u05E7\u05D5\u05EA: \u05DC\u05D9\u05D3 \u05E1\u05DE\u05DF \u05D4\u05E2\u05DB\u05D1\u05E8, \u05DC\u05D9\u05D3 \u05E1\u05DE\u05DF \u05D4\u05D8\u05E7\u05E1\u05D8, \u05D0\u05D5 \u05D1\u05DE\u05E7\u05D5\u05DD \u05D4\u05D0\u05D7\u05E8\u05D5\u05DF \u05E9\u05D1\u05D5 \u05D4\u05D9\u05D4.",
-+			L"Where the clip list opens: at the mouse cursor, at the text caret, or where it was last." },
++		{ _T("ForceQuickPastePosition"), _T("Force window position when opened"), RTL_CHOICE, RtlDefaults::ForceQuickPastePosition, 0, 0,
++			{ _T("At mouse cursor"), _T("Don't force"), _T("At text caret"), _T("At previous position") }, { POS_AT_CURSOR, 0, POS_AT_CARET, POS_AT_PREVIOUS },
++			L"\u05DE\u05D0\u05DC\u05E5 \u05D0\u05EA \u05D4\u05DE\u05E7\u05D5\u05DD \u05E9\u05D1\u05D5 \u05E0\u05E4\u05EA\u05D7 \u05D7\u05DC\u05D5\u05DF \u05D4\u05E8\u05E9\u05D9\u05DE\u05D4, \u05DB\u05DA \u05E9\u05D4\u05D4\u05D2\u05D3\u05E8\u05D4 \u05DC\u05D0 \u05EA\u05E9\u05EA\u05E0\u05D4 \u05DE\u05E2\u05E6\u05DE\u05D4. \u05DB\u05E9\u05DE\u05D9\u05E7\u05D5\u05DD \u05E0\u05D1\u05D7\u05E8 \u05DB\u05D0\u05DF, \u05D4\u05D1\u05D7\u05D9\u05E8\u05D4 \u05D1\u05EA\u05E4\u05E8\u05D9\u05D8 \"\u05D0\u05E4\u05E9\u05E8\u05D5\u05D9\u05D5\u05EA \u05DE\u05D4\u05D9\u05E8\u05D5\u05EA\" \u05D5\u05D1\u05D7\u05DC\u05D5\u05DF \u05D4\u05D4\u05D2\u05D3\u05E8\u05D5\u05EA \u05DC\u05D0 \u05DE\u05E9\u05E4\u05D9\u05E2\u05D4. Don't force = \u05DC\u05E4\u05D9 \u05D4\u05D1\u05D7\u05D9\u05E8\u05D4 \u05D4\u05E8\u05D2\u05D9\u05DC\u05D4.",
++			L"Always opens the clip list at this position, whatever the normal option says. Don't force = use the normal option." },
 +		{ _T("AboveStartMenu"), _T("Show above the Start menu (needs install_uiaccess)"), RTL_BOOL, RtlDefaults::AboveStartMenu, 0, 1,
 +			{  }, {  },
 +			L"\u05DB\u05E9\u05D4\u05EA\u05D5\u05DB\u05E0\u05D4 \u05DE\u05D5\u05EA\u05E7\u05E0\u05EA \u05E2\u05DD install_uiaccess, \u05D7\u05DC\u05D5\u05DF \u05D4\u05E8\u05E9\u05D9\u05DE\u05D4 \u05DE\u05D5\u05E4\u05D9\u05E2 \u05DE\u05E2\u05DC \u05DB\u05DC \u05D4\u05D7\u05DC\u05D5\u05E0\u05D5\u05EA, \u05D2\u05DD \u05DE\u05E2\u05DC \u05EA\u05E4\u05E8\u05D9\u05D8 \"\u05D4\u05EA\u05D7\u05DC\".",
@@ -172,7 +172,7 @@ index 78c122c..7a24122 100644
 +			else
 +			{
 +				CString current = s.type == RTL_BOOL ? (value ? _T("True") : _T("False")) : s.choices[0];
-+				for (int c = 0; s.type == RTL_CHOICE && c < 3 && s.choices[c] != NULL; ++c)
++				for (int c = 0; s.type == RTL_CHOICE && c < 4 && s.choices[c] != NULL; ++c)
 +					if (s.values[c] == value)
 +						current = s.choices[c];
 +
@@ -182,7 +182,7 @@ index 78c122c..7a24122 100644
 +					prop->AddOption(_T("True"));
 +					prop->AddOption(_T("False"));
 +				}
-+				for (int c = 0; s.type == RTL_CHOICE && c < 3 && s.choices[c] != NULL; ++c)
++				for (int c = 0; s.type == RTL_CHOICE && c < 4 && s.choices[c] != NULL; ++c)
 +					prop->AddOption(s.choices[c]);
 +				prop->AllowEdit(FALSE);
 +			}
@@ -216,7 +216,7 @@ index 78c122c..7a24122 100644
 +	else if (s.type == RTL_BOOL)
 +		CGetSetOptions::SetProfileLong(s.key, wcscmp(pNewValue->bstrVal, L"True") == 0);
 +	else
-+		for (int c = 0; c < 3 && s.choices[c] != NULL; ++c)
++		for (int c = 0; c < 4 && s.choices[c] != NULL; ++c)
 +			if (wcscmp(pNewValue->bstrVal, s.choices[c]) == 0)
 +				CGetSetOptions::SetProfileLong(s.key, s.values[c]);
 +}
@@ -2530,10 +2530,20 @@ index d2ea6a0..1fb7c62 100644
  	int diameter = radius * 2;
  	
 diff --git a/src/Options.cpp b/src/Options.cpp
-index 3bb1a93..d01b098 100644
+index 3bb1a93..ba341ec 100644
 --- a/src/Options.cpp
 +++ b/src/Options.cpp
-@@ -874,6 +874,32 @@ BOOL CGetSetOptions::SetTransparencyPercent(long lPercent)
+@@ -372,7 +372,8 @@ void CGetSetOptions::ConverSettingsToIni()
+ 	SetEnableTransparency(GetEnableTransparency());
+ 	SetTransparencyPercent(GetTransparencyPercent());
+ 	SetLinesPerRow(GetLinesPerRow());
+-	SetQuickPastePosition(GetQuickPastePosition());
++	// The stored choice, not the forced one, so that it survives the forcing.
++	SetQuickPastePosition(GetProfileLong("ShowQuickPastePosition", POS_AT_CURSOR));
+ 	SetCopyGap(GetCopyGap());
+ 	SetDBPath(GetDBPath());
+ 	SetCheckForMaxEntries(GetCheckForMaxEntries());
+@@ -874,6 +875,32 @@ BOOL CGetSetOptions::SetTransparencyPercent(long lPercent)
  	return SetProfileLong("TransparencyPercent", lPercent);
  }
  
@@ -2566,7 +2576,7 @@ index 3bb1a93..d01b098 100644
  long CGetSetOptions::GetTransparencyPercent()
  {
  	long lValue = GetProfileLong("TransparencyPercent", 14);
-@@ -923,9 +949,9 @@ void CGetSetOptions::SetRunOnStartUp(BOOL bRun)
+@@ -923,9 +950,9 @@ void CGetSetOptions::SetRunOnStartUp(BOOL bRun)
  
  	if(bRun)
  	{
@@ -2578,20 +2588,29 @@ index 3bb1a93..d01b098 100644
  	} 
  	else 
  	{
-@@ -955,7 +981,7 @@ BOOL CGetSetOptions::SetQuickPastePosition(long lPosition)
+@@ -953,9 +980,16 @@ BOOL CGetSetOptions::SetQuickPastePosition(long lPosition)
+ 	return SetProfileLong("ShowQuickPastePosition", lPosition);
+ }
  
++long CGetSetOptions::GetForcedQuickPastePosition()
++{
++	const long forced = GetProfileLong("ForceQuickPastePosition", RtlDefaults::ForceQuickPastePosition);
++	return (forced == POS_AT_CARET || forced == POS_AT_CURSOR || forced == POS_AT_PREVIOUS) ? forced : 0;
++}
++
  long CGetSetOptions::GetQuickPastePosition()
  {
 -	return GetProfileLong("ShowQuickPastePosition", POS_AT_CARET);
-+	return GetProfileLong("ShowQuickPastePosition", POS_AT_CURSOR);
++	const long forced = GetForcedQuickPastePosition();
++	return forced != 0 ? forced : GetProfileLong("ShowQuickPastePosition", POS_AT_CURSOR);
  }
  
  BOOL CGetSetOptions::SetQuickPasteSize(CSize size)
 diff --git a/src/Options.h b/src/Options.h
-index 9f1196f..e5fee2a 100644
+index 9f1196f..c2a1520 100644
 --- a/src/Options.h
 +++ b/src/Options.h
-@@ -4,6 +4,34 @@
+@@ -4,6 +4,35 @@
  #include "RegExFilterHelper.h"
  #include "ChaiScriptXml.h"
  #include <set>
@@ -2602,6 +2621,7 @@ index 9f1196f..e5fee2a 100644
 +namespace RtlDefaults
 +{
 +	const long AboveStartMenu = 1;				// with UIAccess only
++	const long ForceQuickPastePosition = 2;		// POS_AT_CURSOR; 0 = not forced
 +	const long UseGpuList = 1;
 +	const long GpuGrayscaleText = 0;			// 0 = ClearType
 +	const long GpuDWriteMetrics = 1;
@@ -2626,7 +2646,7 @@ index 9f1196f..e5fee2a 100644
  
  #define MAX_SEND_CLIENTS	15
  class CSendClients
-@@ -119,6 +147,13 @@ public:
+@@ -119,6 +148,13 @@ public:
  
  	static BOOL SetTransparencyPercent(long lPercent);
  	static long GetTransparencyPercent();
@@ -2640,6 +2660,66 @@ index 9f1196f..e5fee2a 100644
  
  	static long m_nLinesPerRow;
  	static BOOL SetLinesPerRow(long lLines);
+@@ -126,6 +162,8 @@ public:
+ 
+ 	static BOOL SetQuickPastePosition(long lPosition);
+ 	static long GetQuickPastePosition();
++	// "ForceQuickPastePosition": 0, or the position that overrides the one chosen.
++	static long GetForcedQuickPastePosition();
+ 
+ 	static long GetCopyGap();
+ 	static void SetCopyGap(long lGap);
+diff --git a/src/OptionsGeneral.cpp b/src/OptionsGeneral.cpp
+index f34b4b2..f866667 100644
+--- a/src/OptionsGeneral.cpp
++++ b/src/OptionsGeneral.cpp
+@@ -152,20 +152,22 @@ BOOL COptionsGeneral::OnInitDialog()
+ 	int prevPos = m_popupPositionCombo.AddString(theApp.m_Language.GetString("AtPreviousPosition", "At Previous Position"));
+ 	m_popupPositionCombo.SetItemData(prevPos, POS_AT_PREVIOUS);
+ 
+-	switch (CGetSetOptions::GetQuickPastePosition())
++	// The combo is sorted, so an index returned by AddString is stale once a
++	// later item is inserted above it: select by the item's value.
++	long position = CGetSetOptions::GetQuickPastePosition();
++	if (position != POS_AT_CARET && position != POS_AT_PREVIOUS)
+ 	{
+-	case POS_AT_CARET:
+-		m_popupPositionCombo.SetCurSel(caretPos);
+-		break;
+-	case POS_AT_CURSOR:
+-		m_popupPositionCombo.SetCurSel(cursorPos);
+-		break;
+-	case POS_AT_PREVIOUS:
+-		m_popupPositionCombo.SetCurSel(prevPos);
+-		break;
+-	default:
+-		m_popupPositionCombo.SetCurSel(cursorPos);
++		position = POS_AT_CURSOR;
+ 	}
++	for (int i = 0; i < m_popupPositionCombo.GetCount(); i++)
++	{
++		if ((long)m_popupPositionCombo.GetItemData(i) == position)
++		{
++			m_popupPositionCombo.SetCurSel(i);
++			break;
++		}
++	}
++	m_popupPositionCombo.EnableWindow(CGetSetOptions::GetForcedQuickPastePosition() == 0);
+ 
+ 	UpdateData(FALSE);
+ 
+@@ -316,7 +318,10 @@ BOOL COptionsGeneral::OnApply()
+ 		}
+ 	}
+ 
+-	CGetSetOptions::SetQuickPastePosition((int)m_popupPositionCombo.GetItemData(m_popupPositionCombo.GetCurSel()));
++	if (CGetSetOptions::GetForcedQuickPastePosition() == 0 && m_popupPositionCombo.GetCurSel() >= 0)
++	{
++		CGetSetOptions::SetQuickPastePosition((int)m_popupPositionCombo.GetItemData(m_popupPositionCombo.GetCurSel()));
++	}
+ 
+ 	if (m_LogFont.lfWeight != 0)
+ 	{
 diff --git a/src/QListCtrl.cpp b/src/QListCtrl.cpp
 index 3c9cf30..658f511 100644
 --- a/src/QListCtrl.cpp
@@ -3213,7 +3293,7 @@ index 01ef076..6d15a72 100644
  
  /////////////////////////////////////////////////////////////////////////////
 diff --git a/src/QPasteWnd.cpp b/src/QPasteWnd.cpp
-index 08fedfc..d6e8ebf 100644
+index 08fedfc..dbf9a37 100644
 --- a/src/QPasteWnd.cpp
 +++ b/src/QPasteWnd.cpp
 @@ -4,6 +4,16 @@
@@ -3357,7 +3437,21 @@ index 08fedfc..d6e8ebf 100644
  void CQPasteWnd::AddShowStarredClipsMenuItem(CMenu* pMenu)
  {
  	if (pMenu == NULL ||
-@@ -7278,6 +7345,9 @@ void CQPasteWnd::OnSystemButton()
+@@ -1910,6 +1977,13 @@ void CQPasteWnd::SetMenuChecks(CMenu* pMenu)
+ 	{
+ 		pMenu->CheckMenuItem(nCheckID, MF_CHECKED);
+ 	}
++	// "ForceQuickPastePosition" decides: choosing here would change nothing.
++	if (CGetSetOptions::GetForcedQuickPastePosition() != 0)
++	{
++		pMenu->EnableMenuItem(ID_MENU_POSITIONING_ATCARET, MF_BYCOMMAND | MF_GRAYED);
++		pMenu->EnableMenuItem(ID_MENU_POSITIONING_ATCURSOR, MF_BYCOMMAND | MF_GRAYED);
++		pMenu->EnableMenuItem(ID_MENU_POSITIONING_ATPREVIOUSPOSITION, MF_BYCOMMAND | MF_GRAYED);
++	}
+ 
+ 	theApp.UpdateMenuConnectCV(pMenu, ID_MENU_TOGGLECONNECTCV);
+ 
+@@ -7278,6 +7352,9 @@ void CQPasteWnd::OnSystemButton()
  
  		SetMenuChecks(cmSubMenu);
  
@@ -3367,7 +3461,7 @@ index 08fedfc..d6e8ebf 100644
  		cmSubMenu->TrackPopupMenu(TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RIGHTBUTTON, pp.x, pp.y, this, NULL);
  	}
  }
-@@ -7888,14 +7958,33 @@ void CQPasteWnd::OnUpdateTransparency40(CCmdUI* pCmdUI)
+@@ -7888,14 +7965,33 @@ void CQPasteWnd::OnUpdateTransparency40(CCmdUI* pCmdUI)
  
  bool CQPasteWnd::DoActionToggleTransparency()
  {
@@ -3402,7 +3496,7 @@ index 08fedfc..d6e8ebf 100644
  	int current = CGetSetOptions::GetTransparencyPercent();
  	current += 5;
  	current = min(current, 100);
-@@ -7906,6 +7995,9 @@ bool CQPasteWnd::DoActionIncreaseTransparency()
+@@ -7906,6 +8002,9 @@ bool CQPasteWnd::DoActionIncreaseTransparency()
  
  bool CQPasteWnd::DoActionDecreaseTransparency()
  {
@@ -3412,7 +3506,7 @@ index 08fedfc..d6e8ebf 100644
  	int current = CGetSetOptions::GetTransparencyPercent();
  	current -= 5;
  	current = max(current, 0);
-@@ -8323,34 +8415,146 @@ void CQPasteWnd::SetTransparency(int percent)
+@@ -8323,34 +8422,146 @@ void CQPasteWnd::SetTransparency(int percent)
  	{
  		CGetSetOptions::SetTransparencyPercent(percent);
  		CGetSetOptions::SetEnableTransparency(TRUE);
@@ -3467,8 +3561,7 @@ index 08fedfc..d6e8ebf 100644
 +
 +	const float fPercent = percent / (float)100.0;
 +	WindowFade::SetTarget(m_hWnd, (BYTE)(OPACITY_MAX - (int)(fPercent * OPACITY_MAX)));
- 
--		float fPercent = CGetSetOptions::GetTransparencyPercent() / (float)100.0;
++
 +	if (::IsWindow(m_lstHeader.GetSafeHwnd()))
 +		m_lstHeader.Invalidate(FALSE);
 +}
@@ -3480,8 +3573,7 @@ index 08fedfc..d6e8ebf 100644
 +	m_onTopTransparencyOff = false;
 +	SetCurrentTransparency();
 +}
- 
--		m_Alpha.SetOpacity(OPACITY_MAX - (int)(fPercent * OPACITY_MAX));
++
 +// Finds the submenu that holds the command 'id', and where it sits.
 +static bool FindSubMenuOf(HMENU menu, UINT id, HMENU& parent, int& position)
 +{
@@ -3499,15 +3591,17 @@ index 08fedfc..d6e8ebf 100644
 +			}
 +		if (FindSubMenuOf(sub, id, parent, position))
 +			return true;
- 	}
++	}
 +	return false;
 +}
-+
+ 
+-		float fPercent = CGetSetOptions::GetTransparencyPercent() / (float)100.0;
 +// A second transparency submenu, for "always on top", after the usual one.
 +void CQPasteWnd::AddOnTopTransparencyMenu(CMenu* pMenu)
 +{
 +	const long current = CGetSetOptions::GetAlwaysOnTopTransparency();
-+
+ 
+-		m_Alpha.SetOpacity(OPACITY_MAX - (int)(fPercent * OPACITY_MAX));
 +	CMenu sub;
 +	if (!sub.CreatePopupMenu())
 +		return;
@@ -3524,7 +3618,7 @@ index 08fedfc..d6e8ebf 100644
 +			text.Format(_T("%d %%"), value);
 +		sub.AppendMenu(MF_STRING | (current == value ? MF_CHECKED : MF_UNCHECKED),
 +			ID_ON_TOP_TRANSPARENCY_0 + value, text);
-+	}
+ 	}
 +
 +	const wchar_t* title = L"\u05E9\u05E7\u05D9\u05E4\u05D5\u05EA \u05D1\"\u05EA\u05DE\u05D9\u05D3 \u05DE\u05E2\u05DC \u05D7\u05DC\u05D5\u05E0\u05D5\u05EA \u05D0\u05D7\u05E8\u05D9\u05DD\"";
 +	HMENU parent = NULL;
