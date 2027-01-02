@@ -1,8 +1,8 @@
 diff --git a/src/AdvGeneral.cpp b/src/AdvGeneral.cpp
-index 78c122c..16794af 100644
+index 78c122c..28500d6 100644
 --- a/src/AdvGeneral.cpp
 +++ b/src/AdvGeneral.cpp
-@@ -164,6 +164,221 @@ END_MESSAGE_MAP()
+@@ -164,6 +164,225 @@ END_MESSAGE_MAP()
  #define SETTING_USE_MODERN_SCROLLBAR 110
  #define SETTING_ENFORCE_CLIPBOARD_IGNORE_FORMATS 111
  
@@ -80,6 +80,10 @@ index 78c122c..16794af 100644
 +			{  }, {  },
 +			L"\u05E6\u05D9\u05D5\u05E8 \u05E8\u05E9\u05D9\u05DE\u05EA \u05D4\u05D4\u05E2\u05EA\u05E7\u05D5\u05EA \u05D1\u05E2\u05D6\u05E8\u05EA \u05DB\u05E8\u05D8\u05D9\u05E1 \u05D4\u05DE\u05E1\u05DA (Direct2D). False = \u05D4\u05E6\u05D9\u05D5\u05E8 \u05D4\u05E8\u05D2\u05D9\u05DC \u05E9\u05DC Windows (GDI).",
 +			L"Draw the list with Direct2D. False = classic GDI drawing." },
++		{ _T("GpuWrapLines"), _T("Wrap long lines in the list (GPU)"), RTL_BOOL, RtlDefaults::GpuWrapLines, 0, 1,
++			{  }, {  },
++			L"\u05DB\u05D0\u05E9\u05E8 \u05DE\u05D5\u05D2\u05D3\u05E8\u05D5\u05EA \u05E9\u05EA\u05D9 \u05E9\u05D5\u05E8\u05D5\u05EA \u05D0\u05D5 \u05D9\u05D5\u05EA\u05E8 \u05DC\u05DB\u05DC \u05E4\u05E8\u05D9\u05D8, \u05E9\u05D5\u05E8\u05D4 \u05D0\u05E8\u05D5\u05DB\u05D4 \u05E0\u05D2\u05DC\u05E9\u05EA \u05DC\u05E9\u05D5\u05E8\u05D4 \u05D4\u05D1\u05D0\u05D4 \u05D1\u05DE\u05E7\u05D5\u05DD \u05DC\u05D4\u05D9\u05D7\u05EA\u05DA \u05D1\u05E7\u05E6\u05D4 \u05D4\u05D7\u05DC\u05D5\u05DF. \u05D1\u05E6\u05D9\u05D5\u05E8 GPU \u05D1\u05DC\u05D1\u05D3. \u05DE\u05EA\u05E2\u05D3\u05DB\u05DF \u05E2\u05DD \u05E1\u05D2\u05D9\u05E8\u05EA \u05D7\u05DC\u05D5\u05DF \u05D4\u05D4\u05D2\u05D3\u05E8\u05D5\u05EA.",
++			L"With 2 or more text lines per clip, a long line continues on the next one instead of being cut off. GPU drawing only. Applies when the options window closes." },
 +		{ _T("GpuGrayscaleText"), _T("Text smoothing (GPU) *"), RTL_CHOICE, RtlDefaults::GpuGrayscaleText, 0, 0,
 +			{ _T("ClearType"), _T("Grayscale") }, { 0, 1 },
 +			L"\u05D4\u05D7\u05DC\u05E7\u05EA \u05D4\u05D2\u05D5\u05E4\u05E0\u05D9\u05DD \u05D1\u05DE\u05E6\u05D1 GPU. \u05DB\u05E9\u05D4\u05D7\u05DC\u05D5\u05DF \u05E9\u05E7\u05D5\u05E3 \u05D4\u05EA\u05D5\u05DB\u05E0\u05D4 \u05E2\u05D5\u05D1\u05E8\u05EA \u05D0\u05D5\u05D8\u05D5\u05DE\u05D8\u05D9\u05EA \u05DC-Grayscale, \u05DB\u05D9 ClearType \u05D0\u05D9\u05E0\u05D5 \u05DE\u05EA\u05D0\u05D9\u05DD \u05DC\u05E9\u05E7\u05D9\u05E4\u05D5\u05EA.",
@@ -224,7 +228,7 @@ index 78c122c..16794af 100644
  BOOL CAdvGeneral::OnInitDialog()
  {
  	CDialogEx::OnInitDialog();
-@@ -173,6 +388,8 @@ BOOL CAdvGeneral::OnInitDialog()
+@@ -173,6 +392,8 @@ BOOL CAdvGeneral::OnInitDialog()
  	HICON b = (HICON)LoadImage(AfxGetInstanceHandle(), MAKEINTRESOURCE(IDR_MAINFRAME), IMAGE_ICON, 64, 64, LR_SHARED);
  	SetIcon(b, TRUE);
  
@@ -233,7 +237,7 @@ index 78c122c..16794af 100644
  	CMFCPropertyGridProperty * pGroupTest = new CMFCPropertyGridProperty( _T( "Ditto" ) );
  	m_propertyGrid.AddProperty(pGroupTest);
  
-@@ -194,6 +411,10 @@ BOOL CAdvGeneral::OnInitDialog()
+@@ -194,6 +415,10 @@ BOOL CAdvGeneral::OnInitDialog()
  
  	m_propertyGrid.SetFont(this->GetFont());	
  
@@ -244,7 +248,7 @@ index 78c122c..16794af 100644
  	pGroupTest->AddSubItem(new CMFCPropertyGridProperty(_T("Activate window delay (100ms default)"), (long)CGetSetOptions::SendKeysDelay(), _T(""), SETTING_ACTIVATE_WINDOW_DELAY));
  
  	AddTrueFalse(pGroupTest, _T("Add file drop when dragging clips"), CGetSetOptions::GetAddCFHDROP_OnDrag(), SETTING_ADD_CF_HDROP_ON_DRAG);
-@@ -412,6 +633,13 @@ void CAdvGeneral::OnBnClickedOk()
+@@ -412,6 +637,13 @@ void CAdvGeneral::OnBnClickedOk()
  			COleVariant iOrig = prop->GetOriginalValue();
  			LPVARIANT pOrigValue = (LPVARIANT)iOrig;
  
@@ -1122,10 +1126,10 @@ index 0000000..69c8201
 +}
 diff --git a/src/D2DList.h b/src/D2DList.h
 new file mode 100644
-index 0000000..cf865a5
+index 0000000..230ba69
 --- /dev/null
 +++ b/src/D2DList.h
-@@ -0,0 +1,661 @@
+@@ -0,0 +1,740 @@
 +// D2DList.h - draws the rows of the clip list with Direct2D / DirectWrite
 +// (GPU) instead of GDI. Header-only; no MFC.
 +//
@@ -1179,6 +1183,7 @@ index 0000000..cf865a5
 +        RECT textRect = {};
 +        std::wstring text;              // may hold search highlight tags
 +        bool rtl = false;
++        bool wrap = false;              // long lines continue on the next row line
 +    };
 +
 +    // GDI-style font name and metrics, so that rows lay out as before.
@@ -1709,50 +1714,127 @@ index 0000000..cf865a5
 +            rt->PopAxisAlignedClip();
 +        }
 +
++        // The laid out form of one line of the clip: wrapping, reading order,
++        // alignment and search highlight. The caller releases it.
++        IDWriteTextLayout* LineLayout(const Row& row, const RtlText::Line& line, float width,
++                                      ID2D1SolidColorBrush* hit)
++        {
++            IDWriteTextLayout* layout = NULL;
++            if (FAILED(m_write->CreateTextLayout(line.text.c_str(), (UINT32)line.text.size(),
++                    m_format, width, (float)m_font.lineHeight, &layout)))
++                return NULL;
++
++            // The shared format does not wrap; turn it on for this layout only.
++            // DirectWrite also breaks a single word (a URL, a path) that is
++            // wider than the row.
++            if (row.wrap)
++                layout->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
++
++            // Same rules as the GDI path: an RTL clip is right aligned and
++            // each of its lines has its own reading order.
++            const bool lineRtl = row.rtl &&
++                RtlText::Detect(line.text.c_str(), (int)line.text.size()) != RtlText::DIR_LTR;
++
++            if (lineRtl)
++                layout->SetReadingDirection(DWRITE_READING_DIRECTION_RIGHT_TO_LEFT);
++            else if (row.rtl)
++            {
++                // An LTR line in an RTL clip: right aligned, unless it is
++                // too long, so that its beginning stays visible. A wrapped
++                // line is never too long.
++                DWRITE_TEXT_METRICS metrics = {};
++                if (row.wrap ||
++                    (SUCCEEDED(layout->GetMetrics(&metrics)) && metrics.widthIncludingTrailingWhitespace <= width))
++                    layout->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
++            }
++
++            for (const RtlText::Range& range : line.hits)
++                if (range.end > range.start)
++                {
++                    const DWRITE_TEXT_RANGE span = { (UINT32)range.start, (UINT32)(range.end - range.start) };
++                    layout->SetDrawingEffect(hit, span);
++                }
++            return layout;
++        }
++
++        // Wrapping + search: the lines above the first match may now take more
++        // room than the row has. Returns how many wrapped lines to skip so that
++        // the match is shown (0 when it is visible anyway).
++        int LinesToSkip(const Row& row, const std::vector<RtlText::Line>& lines, float width,
++                        int visible, ID2D1SolidColorBrush* hit)
++        {
++            bool found = false;
++            for (const RtlText::Line& line : lines)
++                found = found || !line.hits.empty();
++            if (!found)
++                return 0;                   // no search: nothing to measure
++
++            int above = 0;                  // wrapped lines before this one
++            for (const RtlText::Line& line : lines)
++            {
++                IDWriteTextLayout* layout = line.text.empty() ? NULL : LineLayout(row, line, width, hit);
++                if (!layout)
++                {
++                    ++above;
++                    continue;
++                }
++                if (!line.hits.empty())
++                {
++                    FLOAT x = 0, y = 0;
++                    DWRITE_HIT_TEST_METRICS at = {};
++                    if (SUCCEEDED(layout->HitTestTextPosition((UINT32)line.hits[0].start, FALSE, &x, &y, &at)))
++                        above += (int)(y / m_font.lineHeight + 0.5f);
++                    layout->Release();
++                    break;
++                }
++                DWRITE_TEXT_METRICS metrics = {};
++                above += SUCCEEDED(layout->GetMetrics(&metrics)) ? (int)metrics.lineCount : 1;
++                layout->Release();
++            }
++            return above >= visible ? above - visible + 1 : 0;
++        }
++
 +        void DrawRowText(ID2D1RenderTarget* rt, const Row& row, ID2D1SolidColorBrush* brush, ID2D1SolidColorBrush* hit)
 +        {
 +            const RECT& r = row.textRect;
 +            const float width = (float)(r.right - r.left);
-+            if (width <= 0 || row.text.empty())
++            const int lineHeight = m_font.lineHeight;
++            if (width <= 0 || lineHeight <= 0 || row.text.empty())
 +                return;
 +
-+            rt->PushAxisAlignedClip(RectF(r), D2D1_ANTIALIAS_MODE_ALIASED);
 +            const std::vector<RtlText::Line> lines = RtlText::Parse(row.text.c_str(), (int)row.text.size());
-+            int y = r.top;
 +
-+            for (size_t n = 0; n < lines.size() && y < r.bottom; ++n, y += m_font.lineHeight)
++            LONG bottom = r.bottom;
++            int skip = 0;
++            if (row.wrap)
 +            {
-+                const RtlText::Line& line = lines[n];
-+                if (line.text.empty())
-+                    continue;
++                // Whole lines only, so that no sliver of the next one shows.
++                int visible = (r.bottom - r.top) / lineHeight;
++                if (visible < 1)
++                    visible = 1;
++                else
++                    bottom = r.top + visible * lineHeight;
++                skip = LinesToSkip(row, lines, width, visible, hit);
++            }
 +
-+                // Same rules as the GDI path: an RTL clip is right aligned and
-+                // each of its lines has its own reading order.
-+                const bool lineRtl = row.rtl &&
-+                    RtlText::Detect(line.text.c_str(), (int)line.text.size()) != RtlText::DIR_LTR;
++            const D2D1_RECT_F clip = D2D1::RectF((float)r.left, (float)r.top, (float)r.right, (float)bottom);
++            rt->PushAxisAlignedClip(clip, D2D1_ANTIALIAS_MODE_ALIASED);
++            int y = r.top - skip * lineHeight;
 +
-+                IDWriteTextLayout* layout = NULL;
-+                if (FAILED(m_write->CreateTextLayout(line.text.c_str(), (UINT32)line.text.size(),
-+                        m_format, width, (float)m_font.lineHeight, &layout)))
-+                    continue;
-+
-+                if (lineRtl)
-+                    layout->SetReadingDirection(DWRITE_READING_DIRECTION_RIGHT_TO_LEFT);
-+                else if (row.rtl)
++            for (size_t n = 0; n < lines.size() && y < bottom; ++n)
++            {
++                IDWriteTextLayout* layout =
++                    lines[n].text.empty() ? NULL : LineLayout(row, lines[n], width, hit);
++                if (!layout)
 +                {
-+                    // An LTR line in an RTL clip: right aligned, unless it is
-+                    // too long, so that its beginning stays visible.
-+                    DWRITE_TEXT_METRICS metrics = {};
-+                    if (SUCCEEDED(layout->GetMetrics(&metrics)) && metrics.widthIncludingTrailingWhitespace <= width)
-+                        layout->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
++                    y += lineHeight;        // empty line
++                    continue;
 +                }
 +
-+                for (const RtlText::Range& range : line.hits)
-+                    if (range.end > range.start)
-+                    {
-+                        const DWRITE_TEXT_RANGE span = { (UINT32)range.start, (UINT32)(range.end - range.start) };
-+                        layout->SetDrawingEffect(hit, span);
-+                    }
++                int used = 1;               // row lines taken by this clip line
++                DWRITE_TEXT_METRICS metrics = {};
++                if (row.wrap && SUCCEEDED(layout->GetMetrics(&metrics)) && metrics.lineCount > 1)
++                    used = (int)metrics.lineCount;
 +
 +                brush->SetColor(Color(row.textColor));
 +                // 4 = D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT (colour emoji,
@@ -1760,6 +1842,7 @@ index 0000000..cf865a5
 +                rt->DrawTextLayout(D2D1::Point2F((float)r.left, (float)y), layout, brush,
 +                                   (D2D1_DRAW_TEXT_OPTIONS)4);
 +                layout->Release();
++                y += used * lineHeight;
 +            }
 +            rt->PopAxisAlignedClip();
 +        }
@@ -2607,10 +2690,10 @@ index 3bb1a93..ba341ec 100644
  
  BOOL CGetSetOptions::SetQuickPasteSize(CSize size)
 diff --git a/src/Options.h b/src/Options.h
-index 9f1196f..c2a1520 100644
+index 9f1196f..60a5d0f 100644
 --- a/src/Options.h
 +++ b/src/Options.h
-@@ -4,6 +4,35 @@
+@@ -4,6 +4,36 @@
  #include "RegExFilterHelper.h"
  #include "ChaiScriptXml.h"
  #include <set>
@@ -2625,6 +2708,7 @@ index 9f1196f..c2a1520 100644
 +	const long UseGpuList = 1;
 +	const long GpuGrayscaleText = 0;			// 0 = ClearType
 +	const long GpuDWriteMetrics = 1;
++	const long GpuWrapLines = 0;				// wrap long lines in the list
 +	const long GpuFallbackWarning = 1;
 +	const long MacStyle = 1;
 +	const long CornerRadius = 22;
@@ -2646,7 +2730,7 @@ index 9f1196f..c2a1520 100644
  
  #define MAX_SEND_CLIENTS	15
  class CSendClients
-@@ -119,6 +148,13 @@ public:
+@@ -119,6 +149,13 @@ public:
  
  	static BOOL SetTransparencyPercent(long lPercent);
  	static long GetTransparencyPercent();
@@ -2660,7 +2744,7 @@ index 9f1196f..c2a1520 100644
  
  	static long m_nLinesPerRow;
  	static BOOL SetLinesPerRow(long lLines);
-@@ -126,6 +162,8 @@ public:
+@@ -126,6 +163,8 @@ public:
  
  	static BOOL SetQuickPastePosition(long lPosition);
  	static long GetQuickPastePosition();
@@ -2721,7 +2805,7 @@ index f34b4b2..f866667 100644
  	if (m_LogFont.lfWeight != 0)
  	{
 diff --git a/src/QListCtrl.cpp b/src/QListCtrl.cpp
-index 3c9cf30..658f511 100644
+index 3c9cf30..7cf06fb 100644
 --- a/src/QListCtrl.cpp
 +++ b/src/QListCtrl.cpp
 @@ -10,6 +10,10 @@
@@ -2755,7 +2839,23 @@ index 3c9cf30..658f511 100644
  END_MESSAGE_MAP()
  
  /////////////////////////////////////////////////////////////////////////////
-@@ -554,6 +561,11 @@ void CQListCtrl::OnCustomdrawList(NMHDR* pNMHDR, LRESULT* pResult)
+@@ -400,6 +407,15 @@ void CQListCtrl::SetNumberOfLinesPerRow(int nLines, bool force)
+ 	{
+ 		m_linesPerRow = nLines;
+ 
++		// Line wrapping (GPU painting). Read here and not in OnCreate, so that
++		// it applies when the options window closes, without a restart.
++		const bool wrap = CGetSetOptions::GetProfileLong(_T("GpuWrapLines"), RtlDefaults::GpuWrapLines) != 0;
++		if (wrap != m_wrapLines)
++		{
++			m_wrapLines = wrap;
++			Invalidate(FALSE);
++		}
++
+ 		CRect rc;
+ 		GetWindowRect(&rc);
+ 		WINDOWPOS wp;
+@@ -554,6 +570,11 @@ void CQListCtrl::OnCustomdrawList(NMHDR* pNMHDR, LRESULT* pResult)
  
  		DrawBitMap(nItem, rcText, pDC, csText);
  
@@ -2767,7 +2867,7 @@ index 3c9cf30..658f511 100644
  		// draw the symbol box
  		if (strSymbols.GetLength() > 0)
  		{
-@@ -588,12 +600,41 @@ void CQListCtrl::OnCustomdrawList(NMHDR* pNMHDR, LRESULT* pResult)
+@@ -588,12 +609,41 @@ void CQListCtrl::OnCustomdrawList(NMHDR* pNMHDR, LRESULT* pResult)
  			}
  		}
  
@@ -2812,7 +2912,7 @@ index 3c9cf30..658f511 100644
  			{
  				DrawHTML(pDC->m_hDC, csText, csText.GetLength(), rcText, DT_VCENTER | DT_EXPANDTABS | DT_NOPREFIX);
  			}
-@@ -845,7 +886,14 @@ void CQListCtrl::DrawCopiedColorCode(CString& csText, CRect& rcText, CDC* pDC)
+@@ -845,7 +895,14 @@ void CQListCtrl::DrawCopiedColorCode(CString& csText, CRect& rcText, CDC* pDC)
  		pastedRect.right = pastedRect.left + boxSize;
  		pastedRect.bottom = pastedRect.top + boxSize;
  
@@ -2828,7 +2928,7 @@ index 3c9cf30..658f511 100644
  		{
  			DrawCheckerboard(pDC, pastedRect);
  
-@@ -1213,6 +1261,9 @@ void CQListCtrl::OnSysKeyDown(UINT nChar, UINT nRepCnt, UINT nFlags)
+@@ -1213,6 +1270,9 @@ void CQListCtrl::OnSysKeyDown(UINT nChar, UINT nRepCnt, UINT nFlags)
  
  BOOL CQListCtrl::OnEraseBkgnd(CDC* pDC)
  {
@@ -2838,7 +2938,7 @@ index 3c9cf30..658f511 100644
  
  	CRect rect;
  	GetClientRect(&rect);
-@@ -1264,6 +1315,24 @@ BOOL CQListCtrl::OnToolTipText(UINT id, NMHDR* pNMHDR, LRESULT* pResult)
+@@ -1264,6 +1324,24 @@ BOOL CQListCtrl::OnToolTipText(UINT id, NMHDR* pNMHDR, LRESULT* pResult)
  	//Replace the tabs with spaces, the tooltip didn't like the \t s
  	strTipText.Replace(_T("\t"), _T("  "));
  
@@ -2863,7 +2963,7 @@ index 3c9cf30..658f511 100644
  	int nLength = strTipText.GetLength() + 2;
  
  #ifndef _UNICODE
-@@ -1314,6 +1383,15 @@ BOOL CQListCtrl::OnToolTipText(UINT id, NMHDR* pNMHDR, LRESULT* pResult)
+@@ -1314,6 +1392,15 @@ BOOL CQListCtrl::OnToolTipText(UINT id, NMHDR* pNMHDR, LRESULT* pResult)
  	return TRUE;    // message was handled
  }
  
@@ -2879,7 +2979,7 @@ index 3c9cf30..658f511 100644
  INT_PTR CQListCtrl::OnToolHitTest(CPoint point, TOOLINFO* pTI) const
  {
  	CRect rect;
-@@ -1349,6 +1427,23 @@ int CQListCtrl::OnCreate(LPCREATESTRUCT lpCreateStruct)
+@@ -1349,6 +1436,23 @@ int CQListCtrl::OnCreate(LPCREATESTRUCT lpCreateStruct)
  	if (CListCtrl::OnCreate(lpCreateStruct) == -1)
  		return -1;
  
@@ -2903,7 +3003,7 @@ index 3c9cf30..658f511 100644
  	if (CGetSetOptions::m_tooltipTimeout > 0 ||
  		CGetSetOptions::m_tooltipTimeout == -1)
  	{
-@@ -1862,6 +1957,9 @@ CClipFormatQListCtrl* CQListCtrl::GetItem_CF_RTF_ClipFormat(int nItem)
+@@ -1862,6 +1966,9 @@ CClipFormatQListCtrl* CQListCtrl::GetItem_CF_RTF_ClipFormat(int nItem)
  void CQListCtrl::OnHScroll(UINT nSBCode, UINT nPos, CScrollBar* pScrollBar)
  {
  	CListCtrl::OnHScroll(nSBCode, nPos, pScrollBar);
@@ -2913,7 +3013,7 @@ index 3c9cf30..658f511 100644
  }
  
  void CQListCtrl::DestroyAndCreateAccelerator(BOOL bCreate, CppSQLite3DB& db)
-@@ -1949,7 +2047,8 @@ void CQListCtrl::OnSelectionChange(NMHDR* pNMHDR, LRESULT* pResult)
+@@ -1949,7 +2056,8 @@ void CQListCtrl::OnSelectionChange(NMHDR* pNMHDR, LRESULT* pResult)
  		if (CGetSetOptions::m_bAllwaysShowDescription)
  		{
  			KillTimer(TIMER_SHOW_PROPERTIES);
@@ -2923,7 +3023,7 @@ index 3c9cf30..658f511 100644
  		}
  		if (GetSelectedCount() > 0)
  			theApp.SetStatus(NULL, FALSE);
-@@ -2141,6 +2240,9 @@ void CQListCtrl::OnMouseMove(UINT nFlags, CPoint point)
+@@ -2141,6 +2249,9 @@ void CQListCtrl::OnMouseMove(UINT nFlags, CPoint point)
  		}
  	}
  
@@ -2933,7 +3033,7 @@ index 3c9cf30..658f511 100644
  	CListCtrl::OnMouseMove(nFlags, point);
  }
  
-@@ -2331,4 +2433,302 @@ void CQListCtrl::OnMouseHWheel(UINT nFlags, short zDelta, CPoint pt)
+@@ -2331,4 +2442,307 @@ void CQListCtrl::OnMouseHWheel(UINT nFlags, short zDelta, CPoint pt)
  	}
  
  	//CListCtrl::OnMouseHWheel(nFlags, zDelta, pt);
@@ -3216,7 +3316,12 @@ index 3c9cf30..658f511 100644
 +	}
 +	row.text = (LPCTSTR)csText;
 +
-+	if (row.rtl)
++	// With one line per row there is no room to wrap into.
++	row.wrap = m_wrapLines && m_linesPerRow > 1;
++
++	// The column is much wider than the window: right aligned text, and text
++	// that wraps, must end at the edge that is really visible.
++	if (row.rtl || row.wrap)
 +	{
 +		const int rightEdge = visibleRight - m_windowDpi->Scale(4);
 +		if (rcText.right > rightEdge)
@@ -3239,7 +3344,7 @@ index 3c9cf30..658f511 100644
 +	}
 +}
 diff --git a/src/QListCtrl.h b/src/QListCtrl.h
-index 01ef076..6d15a72 100644
+index 01ef076..d2f339a 100644
 --- a/src/QListCtrl.h
 +++ b/src/QListCtrl.h
 @@ -3,6 +3,7 @@
@@ -3269,7 +3374,7 @@ index 01ef076..6d15a72 100644
  class CQListCtrl : public CListCtrl
  {
  // Construction
-@@ -223,6 +236,22 @@ protected:
+@@ -223,6 +236,23 @@ protected:
  public:
  	afx_msg void OnKillFocus(CWnd* pNewWnd);
  	afx_msg void OnMouseHWheel(UINT nFlags, short zDelta, CPoint pt);
@@ -3285,6 +3390,7 @@ index 01ef076..6d15a72 100644
 +	void SetTransparent(bool on);
 +	bool m_grayscaleSetting = false;	// "GpuGrayscaleText"
 +	long m_selectionRadius = 0;		// "SelectionCornerRadius", 0 = square
++	bool m_wrapLines = false;		// "GpuWrapLines", used with 2+ lines per row
 +	afx_msg void OnPaint();
 +	int m_hoverDelay = 0;		// tooltip delay in ms, 0 = default
 +	afx_msg BOOL OnToolTipPop(UINT id, NMHDR* pNMHDR, LRESULT* pResult);	// RTL tooltip reset
