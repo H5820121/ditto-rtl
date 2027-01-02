@@ -1126,10 +1126,10 @@ index 0000000..69c8201
 +}
 diff --git a/src/D2DList.h b/src/D2DList.h
 new file mode 100644
-index 0000000..230ba69
+index 0000000..e6ff636
 --- /dev/null
 +++ b/src/D2DList.h
-@@ -0,0 +1,740 @@
+@@ -0,0 +1,755 @@
 +// D2DList.h - draws the rows of the clip list with Direct2D / DirectWrite
 +// (GPU) instead of GDI. Header-only; no MFC.
 +//
@@ -1763,9 +1763,19 @@ index 0000000..230ba69
 +        int LinesToSkip(const Row& row, const std::vector<RtlText::Line>& lines, float width,
 +                        int visible, ID2D1SolidColorBrush* hit)
 +        {
++            // Where the first match of a line starts, -1 = no match. Empty
++            // ranges do not count: a match beyond the length at which
++            // RtlText::Parse cuts a line leaves one at the cut.
++            const auto firstHit = [](const RtlText::Line& line) -> int
++            {
++                for (const RtlText::Range& range : line.hits)
++                    if (range.end > range.start)
++                        return range.start;
++                return -1;
++            };
 +            bool found = false;
 +            for (const RtlText::Line& line : lines)
-+                found = found || !line.hits.empty();
++                found = found || firstHit(line) >= 0;
 +            if (!found)
 +                return 0;                   // no search: nothing to measure
 +
@@ -1778,11 +1788,12 @@ index 0000000..230ba69
 +                    ++above;
 +                    continue;
 +                }
-+                if (!line.hits.empty())
++                const int start = firstHit(line);
++                if (start >= 0)
 +                {
 +                    FLOAT x = 0, y = 0;
 +                    DWRITE_HIT_TEST_METRICS at = {};
-+                    if (SUCCEEDED(layout->HitTestTextPosition((UINT32)line.hits[0].start, FALSE, &x, &y, &at)))
++                    if (SUCCEEDED(layout->HitTestTextPosition((UINT32)start, FALSE, &x, &y, &at)))
 +                        above += (int)(y / m_font.lineHeight + 0.5f);
 +                    layout->Release();
 +                    break;
@@ -1836,11 +1847,15 @@ index 0000000..230ba69
 +                if (row.wrap && SUCCEEDED(layout->GetMetrics(&metrics)) && metrics.lineCount > 1)
 +                    used = (int)metrics.lineCount;
 +
-+                brush->SetColor(Color(row.textColor));
-+                // 4 = D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT (colour emoji,
-+                // Windows 8.1+), written as a number for older headers.
-+                rt->DrawTextLayout(D2D1::Point2F((float)r.left, (float)y), layout, brush,
-+                                   (D2D1_DRAW_TEXT_OPTIONS)4);
++                // Lines skipped by a search are entirely above the row.
++                if (y + used * lineHeight > r.top)
++                {
++                    brush->SetColor(Color(row.textColor));
++                    // 4 = D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT (colour
++                    // emoji, Windows 8.1+), a number for older headers.
++                    rt->DrawTextLayout(D2D1::Point2F((float)r.left, (float)y), layout, brush,
++                                       (D2D1_DRAW_TEXT_OPTIONS)4);
++                }
 +                layout->Release();
 +                y += used * lineHeight;
 +            }
@@ -2805,7 +2820,7 @@ index f34b4b2..f866667 100644
  	if (m_LogFont.lfWeight != 0)
  	{
 diff --git a/src/QListCtrl.cpp b/src/QListCtrl.cpp
-index 3c9cf30..7cf06fb 100644
+index 3c9cf30..a02d0d7 100644
 --- a/src/QListCtrl.cpp
 +++ b/src/QListCtrl.cpp
 @@ -10,6 +10,10 @@
@@ -3033,7 +3048,7 @@ index 3c9cf30..7cf06fb 100644
  	CListCtrl::OnMouseMove(nFlags, point);
  }
  
-@@ -2331,4 +2442,307 @@ void CQListCtrl::OnMouseHWheel(UINT nFlags, short zDelta, CPoint pt)
+@@ -2331,4 +2442,315 @@ void CQListCtrl::OnMouseHWheel(UINT nFlags, short zDelta, CPoint pt)
  	}
  
  	//CListCtrl::OnMouseHWheel(nFlags, zDelta, pt);
@@ -3323,10 +3338,18 @@ index 3c9cf30..7cf06fb 100644
 +	// that wraps, must end at the edge that is really visible.
 +	if (row.rtl || row.wrap)
 +	{
-+		const int rightEdge = visibleRight - m_windowDpi->Scale(4);
++		// An always visible modern scrollbar (8 logical pixels) lies on top
++		// of the list: keep the ends of the lines out from under it.
++		const bool covered = CGetSetOptions::m_useModernScrollBar && CGetSetOptions::m_showScrollBar;
++		const int rightEdge = visibleRight - m_windowDpi->Scale(covered ? 4 + 8 : 4);
 +		if (rcText.right > rightEdge)
 +			rcText.right = rightEdge;
 +	}
++	// Wrapped text needs no sideways scrolling. Keep it in place when the list
++	// is scrolled horizontally (touchpad, tilt wheel), or its beginning would
++	// leave the window and the lines would re-flow at every step.
++	if (row.wrap && rcItem.left < visibleLeft)
++		rcText.left += visibleLeft - rcItem.left;
 +	row.textRect = rcText;
 +
 +	// Quick paste digit of the first ten rows.
